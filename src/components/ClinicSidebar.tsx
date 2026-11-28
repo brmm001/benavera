@@ -32,6 +32,7 @@ import {
   X,
   Search,
   Workflow,
+  Blocks,
 } from 'lucide-react';
 import type { ModuleCategory, ResolvedModule } from '@/lib/clinic-modules';
 
@@ -51,6 +52,7 @@ const ICON_MAP: Record<string, React.ComponentType<{ size?: number }>> = {
   BarChart3,
   Trophy,
   Workflow,
+  Blocks,
 };
 
 interface NavItem {

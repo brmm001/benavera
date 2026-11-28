@@ -86,6 +86,19 @@ export async function POST(request: NextRequest) {
         )
         ON CONFLICT (id) DO NOTHING
       `;
+    } else if (entityType === 'studio_records') {
+      await sql`
+        INSERT INTO studio_records (id, object_id, clinic_id, data, created_by, updated_by)
+        VALUES (
+          ${String(snap.id)}::uuid,
+          ${String(snap.object_id)}::uuid,
+          ${session.clinicId}::uuid,
+          ${JSON.stringify(snap.data || {})}::jsonb,
+          ${snap.created_by ? String(snap.created_by) : session.name},
+          ${session.name}
+        )
+        ON CONFLICT (id) DO NOTHING
+      `;
     } else {
       return NextResponse.json({ error: `Restauração ainda não habilitada para ${entityType} neste lote.` }, { status: 400 });
     }
