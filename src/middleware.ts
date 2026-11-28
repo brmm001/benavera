@@ -24,6 +24,7 @@ const PROTECTED_PREFIXES = [
   '/configuracoes',
   '/painel',
   '/api/painel',
+  '/api/core',
   '/admin',
   '/api/admin',
   '/api/applications',

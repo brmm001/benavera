@@ -30,6 +30,7 @@ import {
   LogOut,
   Menu,
   X,
+  Search,
 } from 'lucide-react';
 import type { ModuleCategory, ResolvedModule } from '@/lib/clinic-modules';
 
@@ -89,6 +90,25 @@ export function ClinicSidebar({
   const router = useRouter();
   const [loggingOut, setLoggingOut] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [searchResults, setSearchResults] = useState<Array<{ id: string; title: string; subtitle: string; href: string; badge?: string }>>([]);
+
+  async function handleGlobalSearch(q: string) {
+    setSearchTerm(q);
+    if (q.trim().length < 2) {
+      setSearchResults([]);
+      return;
+    }
+    try {
+      const res = await fetch(`/api/core/search?q=${encodeURIComponent(q.trim())}`, { cache: 'no-store' });
+      if (res.ok) {
+        const d = await res.json();
+        setSearchResults(d.results || []);
+      }
+    } catch {
+      // ignora erro transitório de rede
+    }
+  }
 
   async function handleLogout() {
     setLoggingOut(true);
@@ -188,6 +208,42 @@ export function ClinicSidebar({
       </div>
 
       <div style={{ padding: '14px 16px 6px' }}>
+        <div style={{ position: 'relative', marginBottom: '10px' }}>
+          <Search size={13} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
+          <input
+            type="search"
+            value={searchTerm}
+            onChange={(e) => handleGlobalSearch(e.target.value)}
+            placeholder="Busca global na clínica…"
+            aria-label="Busca global na clínica"
+            style={{
+              width: '100%',
+              boxSizing: 'border-box',
+              padding: '7px 10px 7px 28px',
+              borderRadius: '8px',
+              border: '1px solid #e2e8f0',
+              fontSize: '12px',
+              background: '#f8fafc',
+              outline: 'none',
+              fontFamily: 'inherit',
+            }}
+          />
+          {searchResults.length > 0 && (
+            <div style={{ position: 'absolute', top: '105%', left: 0, right: 0, zIndex: 40, background: '#fff', border: '1px solid #e2e8f0', borderRadius: '10px', boxShadow: '0 10px 30px rgba(15,23,42,0.12)', maxHeight: '240px', overflowY: 'auto' }}>
+              {searchResults.map((hit) => (
+                <a
+                  key={`${hit.href}-${hit.id}`}
+                  href={hit.href}
+                  onClick={() => { setSearchResults([]); setSearchTerm(''); setMobileOpen(false); }}
+                  style={{ display: 'block', padding: '8px 10px', borderBottom: '1px solid #f1f5f9', textDecoration: 'none' }}
+                >
+                  <div style={{ fontSize: '12px', fontWeight: 700, color: '#1c1d4c' }}>{hit.title}</div>
+                  <div style={{ fontSize: '11px', color: '#64748b' }}>{hit.subtitle}</div>
+                </a>
+              ))}
+            </div>
+          )}
+        </div>
         {allowNewApplications ? (
           <button
             type="button"

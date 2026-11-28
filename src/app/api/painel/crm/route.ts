@@ -1,7 +1,9 @@
-// API: CRM Comercial da Clínica (Kanban integrado)
+// API: CRM Comercial da Clínica (Kanban integrado + Soft-Delete em Lixeira + Auditoria)
 import { NextRequest, NextResponse } from 'next/server';
 import { sql } from '@/lib/benavera-db';
 import { requireClinicModule } from '@/lib/clinic-modules';
+import { isValidUuid } from '@/lib/core/security';
+import { emitCoreEvent, moveToTrash, recordCoreAudit } from '@/lib/core/events';
 
 const VALID_STAGES = ['novo_paciente', 'avaliacao', 'orcamento', 'negociacao', 'financiamento', 'fechado', 'perdido'];
 
@@ -15,7 +17,7 @@ export async function GET() {
     ORDER BY updated_at DESC
     LIMIT 500
   `;
-  return NextResponse.json({ success: true, deals: rows });
+  return NextResponse.json({ success: true, deals: rows }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
 export async function POST(request: NextRequest) {
@@ -87,9 +89,49 @@ export async function PATCH(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
   const g = await requireClinicModule('crm');
   if (!g.ok) return g.response;
-  const id = request.nextUrl.searchParams.get('id');
-  if (!id) return NextResponse.json({ error: 'ID obrigatório.' }, { status: 400 });
+  const id = request.nextUrl.searchParams.get('id') || '';
+  if (!isValidUuid(id)) return NextResponse.json({ error: 'ID inválido.' }, { status: 400 });
+
+  const existing = await sql`
+    SELECT * FROM clinic_crm_deals WHERE id = ${id}::uuid AND clinic_id = ${g.ctx.clinicId}::uuid LIMIT 1
+  `;
+  if (!existing[0]) return NextResponse.json({ error: 'Oportunidade não encontrada.' }, { status: 404 });
+
+  // Soft-delete seguro: arquiva snapshot na lixeira recuperável (core_trash) antes de remover da fila ativa
+  await moveToTrash({
+    clinicId: g.ctx.clinicId,
+    entityType: 'clinic_crm_deals',
+    entityId: id,
+    displayLabel: `${String(existing[0].patient_name)} — ${String(existing[0].procedimento || 'CRM')}`,
+    snapshot: existing[0] as Record<string, unknown>,
+    deletedById: g.ctx.session.userId,
+    deletedByName: g.ctx.session.name,
+  });
 
   await sql`DELETE FROM clinic_crm_deals WHERE id = ${id}::uuid AND clinic_id = ${g.ctx.clinicId}::uuid`;
-  return NextResponse.json({ success: true });
+
+  await Promise.all([
+    recordCoreAudit({
+      clinicId: g.ctx.clinicId,
+      actorId: g.ctx.session.userId,
+      actorName: g.ctx.session.name,
+      actorRole: g.ctx.session.role,
+      moduleId: 'crm',
+      action: 'SOFT_DELETE_DEAL',
+      entityType: 'clinic_crm_deals',
+      entityId: id,
+      beforeState: existing[0],
+    }),
+    emitCoreEvent({
+      clinicId: g.ctx.clinicId,
+      eventType: 'CRM_DEAL_MOVED_TO_TRASH',
+      sourceModule: 'crm',
+      entityType: 'clinic_crm_deals',
+      entityId: id,
+      actorId: g.ctx.session.userId,
+      actorName: g.ctx.session.name,
+    }),
+  ]);
+
+  return NextResponse.json({ success: true, movedToTrash: true });
 }

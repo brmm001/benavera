@@ -4,6 +4,7 @@ import { useEffect, useState, use } from 'react';
 import Link from 'next/link';
 import '@/app/painel/clinic-panel.css';
 import type { ResolvedModule } from '@/lib/clinic-modules';
+import { AdminClinicQuotasCard } from '@/components/admin/AdminClinicQuotasCard';
 
 interface ClinicControlResponse {
   clinic: {
@@ -461,6 +462,9 @@ export default function AdminClinicaControlePage({ params }: { params: Promise<{
           </table>
         </div>
       </div>
+
+      {/* Quotas de Consumo & Custos (Benavera One — Lote 1) */}
+      <AdminClinicQuotasCard clinicId={id} />
 
       {/* Usuários + Auditoria */}
       <div className="bv-grid bv-cols-2">

@@ -1,0 +1,11 @@
+# DECISIONS.md — Registro de Decisões Arquiteturais (ADR)
+
+| ADR | Data | Decisão | Justificativa | Alternativas Rejeitadas |
+|---|---|---|---|---|
+| **ADR-001** | 2026-11-28 | Desenvolvimento isolado na branch git `feat/benavera-one` e validação de DDL na branch Neon `dev-benavera-one` (`br-calm-field-axkbqy3k`) | Proteção absoluta de produção (financiamentos, Parcelex/Konsiga, assinaturas MP) e aderência estrita à Seção 2 e Seção 28 | Commitar direto em `master` ou rodar DDL direto em `production` |
+| **ADR-002** | 2026-11-28 | Congelamento total de `src/app/page.tsx`, `src/app/(public)/**` e `src/content/**` | Requisito explícito do usuário: "Não altere nada na index ou páginas públicas." | Alterar home/marketing junto com o painel pago |
+| **ADR-003** | 2026-11-28 | Reaproveitar `platform_modules`, `saas_plans`, `clinic_subscriptions`, `clinic_module_overrides` e `src/lib/clinic-modules.ts` para todos os módulos do Benavera One | Evita duplicar controle de acesso/planos já estável em produção; garante ativação/desativação sem deploy | Criar um segundo motor paralelo de feature flags |
+| **ADR-004** | 2026-11-28 | Registrar os 5 novos módulos Benavera One com `default_available = FALSE` | Clínicas existentes não sofrem poluição visual nem quebra de UX; o Admin libera por plano ou individualmente | Ativar todos os módulos automaticamente para todas as clínicas |
+| **ADR-005** | 2026-11-28 | Soft-delete com `core_trash` (90 dias) em exclusões de CRM, Flow e Studio | Recuperação segura de dados e trilha de auditoria sem perda irreversível | `DELETE` definitivo sem backup |
+| **ADR-006** | 2026-11-28 | Motor de IA agnóstico com fallback determinístico sobre dados reais quando nenhuma API key externa está configurada | Garante funcionamento real, auditável e custo zero sem dados fictícios nem lock-in de fornecedor | Acoplar exclusivamente a um único fornecedor pago ou inventar respostas simuladas |
+| **ADR-007** | 2026-11-28 | Crawler proprietário Benavera Search v1 100% SSRF-safe + `robots.txt` sem bypass de CAPTCHA/auth | Independência total de Semrush/Ahrefs respeitando segurança e termos legais | Contratar API paga de concorrente ou fazer scraping sem proteção SSRF |
