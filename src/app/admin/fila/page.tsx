@@ -47,8 +47,8 @@ function timeSince(d: string): { text: string; overSLA: boolean } {
   return { text, overSLA };
 }
 
-function formatCurrency(v: number) {
-  return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v);
+function formatCurrency(v: number | string | null | undefined) {
+  return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(v || 0));
 }
 
 export default function FilaPage() {

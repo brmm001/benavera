@@ -246,6 +246,7 @@ function AdminSolicitacoesContent() {
                     <th style={{ padding: '12px 14px' }}>Procedimentos / Condições</th>
                     <th style={{ padding: '12px 14px' }}>Valores digitados</th>
                     <th style={{ padding: '12px 14px' }}>Status</th>
+                    <th style={{ padding: '12px 14px' }}>Ação</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -279,6 +280,18 @@ function AdminSolicitacoesContent() {
                           <span style={{ padding: '3px 10px', borderRadius: '14px', fontSize: '11.5px', fontWeight: 700, background: '#eef2ff', color: '#4040ca' }}>
                             {dp.status}
                           </span>
+                        </td>
+                        <td style={{ padding: '12px 14px', whiteSpace: 'nowrap' }}>
+                          {dp.token ? (
+                            <a
+                              href={`/orcamento/${dp.token}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{ fontSize: '12.5px', color: '#6370f1', fontWeight: 700, textDecoration: 'none' }}
+                            >
+                              Ver orçamento →
+                            </a>
+                          ) : '—'}
                         </td>
                       </tr>
                     );

@@ -55,15 +55,24 @@ export default function FinanciamentoDetailPage() {
   const router = useRouter();
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [generatingLink, setGeneratingLink] = useState(false);
   const [proposalLink, setProposalLink] = useState('');
   const [copied, setCopied] = useState(false);
 
   async function loadData() {
+    setLoadError(null);
     try {
-      const r = await fetch(`/api/applications/${id}`);
-      const d = await r.json();
-      setData(d);
+      const r = await fetch(`/api/applications/${id}`, { cache: 'no-store' });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        setLoadError(d.error || (r.status === 404 ? 'Solicitação não encontrada.' : 'Erro ao carregar solicitação.'));
+        setData(null);
+      } else {
+        setData(d);
+      }
+    } catch {
+      setLoadError('Erro de conexão ao carregar solicitação.');
     } finally {
       setLoading(false);
     }
@@ -110,7 +119,29 @@ export default function FinanciamentoDetailPage() {
   }
 
   if (loading) return <div style={{ padding: '48px', color: '#94a3b8' }}>Carregando…</div>;
-  if (!data?.application) return <div style={{ padding: '48px', color: '#dc2626' }}>Solicitação não encontrada.</div>;
+  if (!data?.application) {
+    return (
+      <div style={{ padding: '48px' }}>
+        <p style={{ color: '#dc2626', fontWeight: 600, marginBottom: '12px' }}>
+          {loadError || 'Solicitação não encontrada.'}
+        </p>
+        <div style={{ display: 'flex', gap: '8px' }}>
+          <button
+            onClick={() => { setLoading(true); loadData(); }}
+            style={{ padding: '8px 14px', background: '#6370f1', color: '#fff', border: 'none', borderRadius: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: 600, fontFamily: 'inherit' }}
+          >
+            Tentar novamente
+          </button>
+          <button
+            onClick={() => router.push('/financiamentos')}
+            style={{ padding: '8px 14px', background: '#fff', color: '#475569', border: '1px solid #e2e8f0', borderRadius: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: 600, fontFamily: 'inherit' }}
+          >
+            ← Voltar
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const app = data.application;
   const proposals = data.proposals || [];

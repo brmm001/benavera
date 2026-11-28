@@ -34,8 +34,8 @@ export function OrcamentoPublicClient({ proposal }: { proposal: Record<string, u
         </div>
 
         <h1 style={{ margin: '0 0 6px', fontSize: '22px', fontWeight: '800', color: '#0f172a' }}>Orçamento para {String(proposal.patient_name)}</h1>
-        {Boolean(proposal.validade) && (
-          <p style={{ margin: '0 0 20px', fontSize: '13px', color: '#64748b' }}>Válido até {new Date(String(proposal.validade)).toLocaleDateString('pt-BR')}</p>
+        {Boolean(proposal.validade) && !Number.isNaN(new Date(String(proposal.validade)).getTime()) && (
+          <p style={{ margin: '0 0 20px', fontSize: '13px', color: '#64748b' }}>Válido até {new Date(String(proposal.validade)).toLocaleDateString('pt-BR', { timeZone: 'UTC' })}</p>
         )}
 
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '14px', marginBottom: '20px' }}>

@@ -31,12 +31,15 @@ const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string }
   EXPIRED: { label: 'Expirado', color: '#64748b', bg: '#f1f5f9' },
 };
 
-function formatCurrency(v: number) {
-  return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v);
+function formatCurrency(v: number | string | null | undefined) {
+  return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(v || 0));
 }
 
-function formatDateTime(d: string) {
-  return new Date(d).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+function formatDateTime(d: string | null | undefined) {
+  if (!d) return '—';
+  const dt = new Date(d);
+  if (Number.isNaN(dt.getTime())) return '—';
+  return dt.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
 export default function AdminSolicitacaoDetailPage() {
@@ -44,6 +47,7 @@ export default function AdminSolicitacaoDetailPage() {
   const router = useRouter();
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
   const [note, setNote] = useState('');
   const [declineReason, setDeclineReason] = useState('');
@@ -58,14 +62,25 @@ export default function AdminSolicitacaoDetailPage() {
 
   useEffect(() => {
     loadData();
-    fetch('/api/partners').then(r => r.json()).then(d => setPartners(d.partners || []));
+    fetch('/api/partners', { cache: 'no-store' }).then(r => r.json()).then(d => setPartners(d.partners || []));
   }, [id]);
 
   async function loadData() {
-    const res = await fetch(`/api/applications/${id}`);
-    const d = await res.json();
-    setData(d);
-    setLoading(false);
+    setLoadError(null);
+    try {
+      const res = await fetch(`/api/applications/${id}`, { cache: 'no-store' });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setLoadError(d.error || (res.status === 404 ? 'Solicitação não encontrada.' : 'Erro ao carregar solicitação.'));
+        setData(null);
+      } else {
+        setData(d);
+      }
+    } catch {
+      setLoadError('Erro de conexão ao carregar solicitação.');
+    } finally {
+      setLoading(false);
+    }
   }
 
   async function action(actionName: string, payload: Record<string, unknown> = {}) {
@@ -97,7 +112,29 @@ export default function AdminSolicitacaoDetailPage() {
   }
 
   if (loading) return <div style={{ padding: '48px', color: '#94a3b8' }}>Carregando…</div>;
-  if (!data?.application) return <div style={{ padding: '48px', color: '#dc2626' }}>Solicitação não encontrada.</div>;
+  if (!data?.application) {
+    return (
+      <div style={{ padding: '48px' }}>
+        <p style={{ color: '#dc2626', fontWeight: 600, marginBottom: '12px' }}>
+          {loadError || 'Solicitação não encontrada.'}
+        </p>
+        <div style={{ display: 'flex', gap: '8px' }}>
+          <button
+            onClick={() => { setLoading(true); loadData(); }}
+            style={{ padding: '8px 14px', background: '#6370f1', color: '#fff', border: 'none', borderRadius: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: 600, fontFamily: 'inherit' }}
+          >
+            Tentar novamente
+          </button>
+          <button
+            onClick={() => router.push('/admin/solicitacoes')}
+            style={{ padding: '8px 14px', background: '#fff', color: '#475569', border: '1px solid #e2e8f0', borderRadius: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: 600, fontFamily: 'inherit' }}
+          >
+            ← Voltar
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const app = data.application;
   const proposals = data.proposals || [];
@@ -219,7 +256,7 @@ export default function AdminSolicitacaoDetailPage() {
                 ['Contato clínica', [app.clinic_whatsapp || app.clinic_telefone, app.clinic_email].filter(Boolean).join(' · ') || '—'],
                 ['Localidade clínica', [app.clinic_cidade, app.clinic_estado].filter(Boolean).join(' / ') || '—'],
                 ['Digitado por', [app.creator_name, app.creator_email].filter(Boolean).join(' · ') || '—'],
-                ['Consentimento LGPD', data.consent ? `${data.consent.consent_version} · ${formatDateTime(data.consent.created_at)}` : 'Registrado'],
+                ['Consentimento LGPD', data.consent ? `${data.consent.consent_version} · ${formatDateTime(data.consent.accepted_at || data.consent.created_at)}` : 'Registrado'],
               ].map(([l, v]) => (
                 <div key={l}>
                   <p style={{ margin: '0 0 2px', fontSize: '11px', color: '#94a3b8', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.4px' }}>{l}</p>
@@ -526,8 +563,8 @@ export default function AdminSolicitacaoDetailPage() {
                 <select value={selectedPartner} onChange={e => setSelectedPartner(e.target.value)}
                   style={{ width: '100%', padding: '8px', border: '1px solid #e2e8f0', borderRadius: '6px', fontSize: '13px', marginBottom: '8px', fontFamily: 'inherit', background: 'white' }}>
                   <option value="">Selecionar parceiro…</option>
-                  {partners.filter(p => p.ativo && p.ticket_minimo <= app.valor_financiado && p.ticket_maximo >= app.valor_financiado).map((p: any) => (
-                    <option key={p.id} value={p.id}>{p.nome} (até {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(p.ticket_maximo)})</option>
+                  {partners.filter(p => p.ativo && Number(p.ticket_minimo || 0) <= Number(app.valor_financiado || 0) && Number(p.ticket_maximo || Infinity) >= Number(app.valor_financiado || 0)).map((p: any) => (
+                    <option key={p.id} value={p.id}>{p.nome} (até {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(p.ticket_maximo || 0))})</option>
                   ))}
                 </select>
                 <button onClick={() => { if (!selectedPartner) { alert('Selecione um parceiro.'); return; } action('submit_to_partner', { partnerId: selectedPartner }); }}
