@@ -4,8 +4,8 @@
 
 | Lote | Função | Banco Produção | Branch `master` |
 |---|---|---|---|
-| **Lote 1** | **Benavera Core** (`core_*`, Busca Global, Lixeira soft-delete no CRM, Unidades/Filiais, Quotas & Custos no Admin) | **Aplicado (`72 → 79 tabelas`)** | **Em publicação agora** |
-| **Lote 2** | **Benavera Flow** (Automações visuais + NL-to-Flow + Dry-Run) | Aguardando validação do Lote 1 | Pronto na `feat/benavera-one` |
+| **Lote 1** | **Benavera Core** (`core_*`, Busca Global, Lixeira soft-delete no CRM, Unidades/Filiais, Quotas & Custos no Admin) | **Aplicado (`72 → 79 tabelas`)** | **Publicado (`56522ea`)** |
+| **Lote 2** | **Benavera Flow** (Automações visuais + NL-to-Flow + Dry-Run) | **Aplicado (`79 → 82 tabelas` + módulo `benavera_flow`)** | **Em publicação agora** |
 | **Lote 3** | **Benavera Studio** (Object/Field/Form Builder) | Aguardando Lote 2 | Pronto na `feat/benavera-one` |
 | **Lote 4** | **Benavera Search** (Crawler SEO Técnico SSRF-safe) | Aguardando Lote 3 | Pronto na `feat/benavera-one` |
 | **Lote 5** | **Benavera Service** (Inbox, Chamados, SLA e KB) | Aguardando Lote 4 | Pronto na `feat/benavera-one` |

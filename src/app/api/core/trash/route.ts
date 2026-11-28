@@ -67,6 +67,25 @@ export async function POST(request: NextRequest) {
         )
         ON CONFLICT (id) DO NOTHING
       `;
+    } else if (entityType === 'flow_definitions') {
+      await sql`
+        INSERT INTO flow_definitions (
+          id, clinic_id, name, description, trigger_type, trigger_config, nodes, edges, version, status, created_by, updated_by
+        ) VALUES (
+          ${String(snap.id)}::uuid, ${session.clinicId}::uuid,
+          ${String(snap.name || 'Fluxo restaurado')},
+          ${snap.description ? String(snap.description) : null},
+          ${String(snap.trigger_type || 'manual')},
+          ${JSON.stringify(snap.trigger_config || {})}::jsonb,
+          ${JSON.stringify(snap.nodes || [])}::jsonb,
+          ${JSON.stringify(snap.edges || [])}::jsonb,
+          ${Number(snap.version || 1)},
+          'DRAFT',
+          ${snap.created_by ? String(snap.created_by) : session.name},
+          ${session.name}
+        )
+        ON CONFLICT (id) DO NOTHING
+      `;
     } else {
       return NextResponse.json({ error: `Restauração ainda não habilitada para ${entityType} neste lote.` }, { status: 400 });
     }

@@ -31,6 +31,7 @@ import {
   Menu,
   X,
   Search,
+  Workflow,
 } from 'lucide-react';
 import type { ModuleCategory, ResolvedModule } from '@/lib/clinic-modules';
 
@@ -49,6 +50,7 @@ const ICON_MAP: Record<string, React.ComponentType<{ size?: number }>> = {
   Calendar,
   BarChart3,
   Trophy,
+  Workflow,
 };
 
 interface NavItem {
