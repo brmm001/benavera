@@ -1,10 +1,10 @@
 // src/lib/core/search.ts
-// Busca Global Multi-Entidade rigorosamente isolada por clinic_id (Lote 1 — Benavera Core)
+// Busca Global Multi-Entidade rigorosamente isolada por clinic_id (Benavera Core)
 
 import { sql } from '../benavera-db';
 
 export interface GlobalSearchHit {
-  entityType: 'patient' | 'application' | 'crm_deal' | 'digital_proposal';
+  entityType: 'patient' | 'application' | 'crm_deal' | 'digital_proposal' | 'service_ticket' | 'studio_record';
   id: string;
   title: string;
   subtitle: string;
@@ -17,7 +17,7 @@ export async function runTenantGlobalSearch(clinicId: string, rawQuery: string):
   if (q.length < 2) return [];
   const wild = `%${q}%`;
 
-  const [patients, apps, deals, proposals] = await Promise.all([
+  const [patients, apps, deals, proposals, tickets] = await Promise.all([
     sql`
       SELECT id, nome, celular, email
       FROM patients
@@ -49,6 +49,14 @@ export async function runTenantGlobalSearch(clinicId: string, rawQuery: string):
       WHERE clinic_id = ${clinicId}::uuid
         AND (patient_name ILIKE ${wild} OR patient_phone ILIKE ${wild})
       ORDER BY created_at DESC
+      LIMIT 6
+    `.catch(() => []),
+    sql`
+      SELECT id, protocol, contact_name, subject, status
+      FROM service_tickets
+      WHERE clinic_id = ${clinicId}::uuid
+        AND (protocol ILIKE ${wild} OR contact_name ILIKE ${wild} OR subject ILIKE ${wild})
+      ORDER BY updated_at DESC
       LIMIT 6
     `.catch(() => []),
   ]);
@@ -96,6 +104,17 @@ export async function runTenantGlobalSearch(clinicId: string, rawQuery: string):
       subtitle: `R$ ${Number(dp.total || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
       href: `/orcamento/${String(dp.token)}`,
       badge: String(dp.status),
+    });
+  }
+
+  for (const t of tickets) {
+    hits.push({
+      entityType: 'service_ticket',
+      id: String(t.id),
+      title: `${String(t.protocol)} — ${String(t.subject)}`,
+      subtitle: String(t.contact_name),
+      href: '/painel/service',
+      badge: String(t.status),
     });
   }
 
