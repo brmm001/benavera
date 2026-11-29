@@ -33,6 +33,7 @@ import {
   Search,
   Workflow,
   Blocks,
+  Globe,
 } from 'lucide-react';
 import type { ModuleCategory, ResolvedModule } from '@/lib/clinic-modules';
 
@@ -53,6 +54,7 @@ const ICON_MAP: Record<string, React.ComponentType<{ size?: number }>> = {
   Trophy,
   Workflow,
   Blocks,
+  Globe,
 };
 
 interface NavItem {
