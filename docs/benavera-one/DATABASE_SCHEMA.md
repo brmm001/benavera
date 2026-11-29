@@ -1,8 +1,8 @@
 # DATABASE_SCHEMA.md — Esquema do Banco de Dados (Neon PostgreSQL 18)
 
 **Projeto Neon:** `damp-bonus-36259838` (`Benavera`)  
-**Branch Produção (intocada):** `br-young-hall-ax6i9b83` (`production`) — **72 tabelas**  
-**Branch Desenvolvimento:** `br-calm-field-axkbqy3k` (`dev-benavera-one`) — **72 + 21 novas tabelas aditivas = 93 tabelas**
+**Branch Produção (`br-young-hall-ax6i9b83`):** **93 tabelas** (`72` originais preservadas + `21` aditivas migradas gradualmente nos Lotes 1 a 6)  
+**Branch Desenvolvimento (`br-calm-field-axkbqy3k`):** `dev-benavera-one` — **93 tabelas**
 
 ---
 

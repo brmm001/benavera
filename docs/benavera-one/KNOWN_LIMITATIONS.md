@@ -3,9 +3,9 @@
 **Última atualização:** 2026-11-28  
 Conforme a Seção 3 e a Seção 28, todas as limitações técnicas e dependências de infraestrutura/credenciais estão registradas com total transparência:
 
-1. **Banco de Produção Não Alterado Automaticamente:**
-   - A migração aditiva `scripts/migrations/2026-11-28-benavera-one-core.sql` foi executada e validada apenas no branch isolado `dev-benavera-one` (`br-calm-field-axkbqy3k`).
-   - A aplicação em `production` (`br-young-hall-ax6i9b83`) e o merge da branch `feat/benavera-one` para `master` aguardam revisão e autorização do administrador.
+1. **Status da Migração Fase 1:**
+   - Todos os 6 lotes incrementais (`step1-core` a `step6-autopilot`) foram aplicados de forma 100% aditiva em Neon `production` (`72 → 93 tabelas`) e publicados em `master`, preservando integralmente index, páginas públicas e operações financeiras.
+   - Os próximos itens (P0/P1/P2 em `BACKLOG.md`) seguem na fila incremental.
 2. **Escala do Crawler Benavera Search (v1):**
    - Executa em runtime serverless (Next.js/Vercel) com limite seguro de até 25 páginas por execução síncrona e timeout controlado por página (8s), sem renderização headless de JavaScript (Playwright) nem índice distribuído de bilhões de URLs/backlinks.
    - Expansão para crawl em massa + Common Crawl + grafo global de backlinks depende de aprovação de workers dedicados e storage externo (ver `COST_CONTROL.md`).

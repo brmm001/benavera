@@ -35,6 +35,7 @@ import {
   Blocks,
   Globe,
   Headphones,
+  Bot,
 } from 'lucide-react';
 import type { ModuleCategory, ResolvedModule } from '@/lib/clinic-modules';
 
@@ -57,6 +58,7 @@ const ICON_MAP: Record<string, React.ComponentType<{ size?: number }>> = {
   Blocks,
   Globe,
   Headphones,
+  Bot,
 };
 
 interface NavItem {

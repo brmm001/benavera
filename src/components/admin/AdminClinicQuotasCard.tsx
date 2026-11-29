@@ -1,14 +1,24 @@
 'use client';
 // src/components/admin/AdminClinicQuotasCard.tsx
-// Central Administrativa Benavera One (Lote 1): Quotas de Consumo & Custos por Clínica
+// Central Administrativa Benavera One: Quotas de Consumo, Custos & Governança IA por Clínica
 
 import { useEffect, useState } from 'react';
 import type { ClinicQuotaSummary } from '@/lib/core/quotas';
+
+interface AutopilotRow {
+  module_id: string;
+  autonomy_level: number;
+  max_allowed_level: number;
+  kill_switch_active: boolean;
+  monthly_token_budget: number;
+}
 
 export function AdminClinicQuotasCard({ clinicId }: { clinicId: string }) {
   const [period, setPeriod] = useState('');
   const [items, setItems] = useState<ClinicQuotaSummary[]>([]);
   const [totalCost, setTotalCost] = useState(0);
+  const [autopilotCap, setAutopilotCap] = useState(3);
+  const [killSwitch, setKillSwitch] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
   const [saving, setSaving] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
@@ -25,6 +35,11 @@ export function AdminClinicQuotasCard({ clinicId }: { clinicId: string }) {
       setPeriod(d.periodMonth || '');
       setItems(d.items || []);
       setTotalCost(Number(d.totalEstimatedCostBrl || 0));
+      const globalAp = ((d.autopilot || []) as AutopilotRow[]).find((a) => a.module_id === 'global');
+      if (globalAp) {
+        setAutopilotCap(Number(globalAp.max_allowed_level ?? 3));
+        setKillSwitch(Boolean(globalAp.kill_switch_active));
+      }
     } catch {
       setUnavailable(true);
     }
@@ -57,18 +72,77 @@ export function AdminClinicQuotasCard({ clinicId }: { clinicId: string }) {
     }
   }
 
-  if (unavailable) return null;
+  async function saveAutopilotGov(nextCap: number, nextKill: boolean) {
+    setSaving('autopilot');
+    setNotice('');
+    try {
+      const res = await fetch(`/api/admin/clinicas/${clinicId}/quotas`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'autopilot',
+          module_id: 'global',
+          max_allowed_level: nextCap,
+          kill_switch_active: nextKill,
+        }),
+      });
+      if (res.ok) {
+        setNotice(nextKill ? 'Kill Switch administrativo ativado para esta clínica.' : `Teto de autonomia IA ajustado para Nível ${nextCap}.`);
+        load();
+      }
+    } finally {
+      setSaving(null);
+    }
+  }
+
+  if (unavailable) {
+    return (
+      <div className="bv-card" style={{ marginBottom: '20px', background: '#f8fafc' }}>
+        <h3 style={{ margin: '0 0 6px', fontSize: '15px', fontWeight: 800 }}>Benavera One — Quotas, Custos & Governança IA</h3>
+        <p style={{ margin: 0, fontSize: '12.5px', color: '#64748b' }}>
+          Aguardando aplicação da migração aditiva <code>2026-11-28-benavera-one-core.sql</code> neste banco.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="bv-card" style={{ marginBottom: '20px' }}>
-      <div style={{ marginBottom: '12px' }}>
-        <h3 style={{ margin: '0 0 4px', fontSize: '15px', fontWeight: 800 }}>
-          Benavera One — Limites de Consumo & Custos
-        </h3>
-        <p style={{ margin: 0, fontSize: '12px', color: '#64748b' }}>
-          Período {period} · Custo variável estimado no mês:{' '}
-          <strong>{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(totalCost)}</strong>
-        </p>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '12px' }}>
+        <div>
+          <h3 style={{ margin: '0 0 4px', fontSize: '15px', fontWeight: 800 }}>Benavera One — Limites de Consumo, Custos & Governança IA</h3>
+          <p style={{ margin: 0, fontSize: '12px', color: '#64748b' }}>
+            Período {period} · Custo variável estimado no mês:{' '}
+            <strong>{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(totalCost)}</strong>
+          </p>
+        </div>
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+          <label style={{ fontSize: '12px', fontWeight: 700, color: '#334155' }}>Teto IA:</label>
+          <select
+            className="bv-select"
+            style={{ width: '165px', padding: '6px 8px' }}
+            value={autopilotCap}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              setAutopilotCap(v);
+              saveAutopilotGov(v, killSwitch);
+            }}
+          >
+            <option value={0}>Nível 0 (Desativado)</option>
+            <option value={1}>Nível 1 (Monitoramento)</option>
+            <option value={2}>Nível 2 (Recomendações)</option>
+            <option value={3}>Nível 3 (Com aprovação)</option>
+            <option value={4}>Nível 4 (Auto baixo risco)</option>
+          </select>
+          <button
+            type="button"
+            className={killSwitch ? 'bv-btn sm' : 'bv-btn danger sm'}
+            disabled={saving === 'autopilot'}
+            onClick={() => saveAutopilotGov(autopilotCap, !killSwitch)}
+          >
+            {killSwitch ? 'Reativar IA' : 'Kill Switch IA'}
+          </button>
+        </div>
       </div>
 
       {notice && (
