@@ -49,6 +49,7 @@ export default function AdminSolicitacaoDetailPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
+  const [actionFeedback, setActionFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [note, setNote] = useState('');
   const [declineReason, setDeclineReason] = useState('');
   const [showDeclineModal, setShowDeclineModal] = useState(false);
@@ -85,6 +86,7 @@ export default function AdminSolicitacaoDetailPage() {
 
   async function action(actionName: string, payload: Record<string, unknown> = {}) {
     setActionLoading(true);
+    setActionFeedback(null);
     if (actionName === 'quote_all_partners') {
       setHubQuoting(true);
       setHubSummary(null);
@@ -95,16 +97,29 @@ export default function AdminSolicitacaoDetailPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: actionName, ...payload }),
       });
-      const d = await res.json();
-      if (d.success === false || d.error) {
-        alert(d.error || 'Erro ao executar ação.');
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || d.success === false || d.error) {
+        setActionFeedback({ kind: 'err', text: d.error || 'Erro ao executar ação.' });
       } else {
         if (d.url) setGeneratedLink(d.url);
         if (d.summary) setHubSummary(d.summary);
+        const successLabels: Record<string, string> = {
+          approve_credit: 'Crédito aprovado com sucesso!',
+          decline_credit: 'Crédito recusado com sucesso.',
+          reopen_review: 'Solicitação reaberta para nova análise.',
+          set_internal_decision: payload.decision === 'REJECTED'
+            ? 'Solicitação recusada e atualizada para Recusado.'
+            : 'Decisão interna registrada com sucesso!',
+        };
+        if (successLabels[actionName]) {
+          setActionFeedback({ kind: 'ok', text: successLabels[actionName] });
+        }
+        setNote('');
+        setDeclineReason('');
         await loadData();
       }
-    } catch (err) {
-      alert('Erro de conexão.');
+    } catch {
+      setActionFeedback({ kind: 'err', text: 'Erro de conexão ao executar ação.' });
     } finally {
       setActionLoading(false);
       setHubQuoting(false);
@@ -143,13 +158,15 @@ export default function AdminSolicitacaoDetailPage() {
   const st = STATUS_CONFIG[app.status] || { label: app.status, color: '#64748b', bg: '#f1f5f9' };
   const elapsed = Math.floor((Date.now() - new Date(app.created_at).getTime()) / 60000);
 
+  const isFinalPaid = ['PAYOUT_COMPLETED', 'TREATMENT_RELEASED'].includes(app.status);
   const isActive = !['APPROVED', 'DECLINED', 'CANCELLED', 'EXPIRED', 'PAYOUT_SCHEDULED', 'PAYOUT_COMPLETED', 'TREATMENT_RELEASED'].includes(app.status);
-  const canApprove = app.status === 'INTERNAL_REVIEW' && app.internal_decision === 'PENDING';
-  const canReject = ['INTERNAL_REVIEW', 'AWAITING_CLINIC', 'AWAITING_DOCUMENTS', 'PRE_ANALYSIS_APPROVED'].includes(app.status);
+  const canInternalReview = ['SUBMITTED', 'PRE_ANALYSIS', 'PRE_ANALYSIS_APPROVED', 'PRE_ANALYSIS_REVIEW', 'INTERNAL_REVIEW', 'AWAITING_CLINIC', 'AWAITING_DOCUMENTS'].includes(app.status);
+  const canDirectCreditDecision = !isFinalPaid && app.status !== 'APPROVED' && app.status !== 'DECLINED';
+  const canReopen = ['DECLINED', 'CANCELLED', 'EXPIRED', 'APPROVED'].includes(app.status) || (app.status === 'INTERNAL_REVIEW' && app.internal_decision !== 'PENDING');
   const canQuoteAllPartners = app.status === 'READY_FOR_LENDERS';
   const integratedActiveCount = partners.filter((p: any) => p.ativo && p.integration_active && p.api_slug).length;
   const canSubmitToPartner = app.status === 'READY_FOR_LENDERS' || (app.status === 'INTERNAL_REVIEW' && app.internal_decision === 'APPROVED_TO_PROCEED');
-  const canCreateProposal = ['READY_FOR_LENDERS', 'SUBMITTED_TO_LENDER', 'LENDER_ANALYSIS', 'PRE_APPROVED'].includes(app.status);
+  const canCreateProposal = ['INTERNAL_REVIEW', 'READY_FOR_LENDERS', 'SUBMITTED_TO_LENDER', 'LENDER_ANALYSIS', 'PRE_APPROVED'].includes(app.status);
   const canRegisterContract = app.status === 'OFFER_SELECTED';
   const canConfirmContractSigned = app.status === 'CONTRACT_SENT';
   const hasOffers = proposals.length > 0;
@@ -459,31 +476,66 @@ export default function AdminSolicitacaoDetailPage() {
         {/* Action panel */}
         <div>
           <div style={{ background: 'white', borderRadius: '14px', padding: '20px', border: '1px solid #f1f5f9', position: 'sticky', top: '24px' }}>
-            <h3 style={{ margin: '0 0 20px', fontSize: '14px', fontWeight: '700', color: '#1c1d4c' }}>Ações disponíveis</h3>
+            <h3 style={{ margin: '0 0 16px', fontSize: '14px', fontWeight: '700', color: '#1c1d4c' }}>Ações disponíveis</h3>
 
-            {/* Aprovação interna */}
-            {canApprove && (
-              <div style={{ marginBottom: '16px', padding: '16px', background: '#f8fafc', borderRadius: '10px' }}>
-                <p style={{ margin: '0 0 8px', fontSize: '13px', fontWeight: '600', color: '#334155' }}>Decisão interna</p>
+            {actionFeedback && (
+              <div style={{
+                marginBottom: '14px',
+                padding: '10px 12px',
+                borderRadius: '8px',
+                fontSize: '12.5px',
+                fontWeight: '600',
+                background: actionFeedback.kind === 'ok' ? '#ecfdf5' : '#fef2f2',
+                color: actionFeedback.kind === 'ok' ? '#065f46' : '#991b1b',
+                border: `1px solid ${actionFeedback.kind === 'ok' ? '#a7f3d0' : '#fecaca'}`,
+              }}>
+                {actionFeedback.text}
+              </div>
+            )}
+
+            {/* Decisão de crédito (aprovar / encaminhar / recusar) */}
+            {(canInternalReview || canDirectCreditDecision) && (
+              <div style={{ marginBottom: '16px', padding: '16px', background: '#f8fafc', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+                <p style={{ margin: '0 0 8px', fontSize: '13px', fontWeight: '700', color: '#1c1d4c' }}>Decisão de crédito</p>
                 <textarea
                   value={note}
                   onChange={e => setNote(e.target.value)}
-                  placeholder="Nota (opcional)…"
+                  placeholder="Observação ou justificativa (opcional)…"
                   rows={2}
-                  style={{ width: '100%', padding: '8px', border: '1px solid #e2e8f0', borderRadius: '6px', fontSize: '13px', resize: 'vertical', boxSizing: 'border-box', fontFamily: 'inherit', marginBottom: '8px' }}
+                  style={{ width: '100%', padding: '8px', border: '1px solid #e2e8f0', borderRadius: '6px', fontSize: '13px', resize: 'vertical', boxSizing: 'border-box', fontFamily: 'inherit', marginBottom: '10px' }}
                 />
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <button onClick={() => action('set_internal_decision', { decision: 'APPROVED_TO_PROCEED', note })}
-                    disabled={actionLoading}
-                    style={{ flex: 1, padding: '10px', background: '#059669', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: '600', fontFamily: 'inherit' }}>
-                    ✓ Aprovar
-                  </button>
-                  <button onClick={() => setShowDeclineModal(true)}
-                    style={{ flex: 1, padding: '10px', background: '#fef2f2', color: '#dc2626', border: '1px solid #fca5a5', borderRadius: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: '600', fontFamily: 'inherit' }}>
-                    ✕ Recusar
-                  </button>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  {canInternalReview && (
+                    <button onClick={() => action('set_internal_decision', { decision: 'APPROVED_TO_PROCEED', note })}
+                      disabled={actionLoading}
+                      style={{ width: '100%', padding: '10px', background: '#4f46e5', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: '700', fontFamily: 'inherit' }}>
+                      → Liberar para financeiras
+                    </button>
+                  )}
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    <button onClick={() => action('approve_credit', { note })}
+                      disabled={actionLoading}
+                      style={{ flex: 1, padding: '10px', background: '#059669', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: '700', fontFamily: 'inherit' }}>
+                      ✓ Aprovar crédito
+                    </button>
+                    <button onClick={() => setShowDeclineModal(true)}
+                      disabled={actionLoading}
+                      style={{ flex: 1, padding: '10px', background: '#fef2f2', color: '#dc2626', border: '1px solid #fca5a5', borderRadius: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: '700', fontFamily: 'inherit' }}>
+                      ✕ Negar crédito
+                    </button>
+                  </div>
                 </div>
               </div>
+            )}
+
+            {canReopen && !isFinalPaid && (
+              <button
+                onClick={() => action('reopen_review', { note })}
+                disabled={actionLoading}
+                style={{ width: '100%', padding: '9px 12px', background: '#fff', color: '#475569', border: '1px solid #cbd5e1', borderRadius: '8px', cursor: 'pointer', fontSize: '12.5px', fontWeight: '600', fontFamily: 'inherit', marginBottom: '14px' }}
+              >
+                ↺ Reabrir para nova análise
+              </button>
             )}
 
             {/* Hub fan-out multi-financeiras */}
@@ -610,6 +662,12 @@ export default function AdminSolicitacaoDetailPage() {
               <p style={{ margin: 0, fontSize: '13px', fontWeight: '700', color: '#4040ca', fontFamily: 'monospace' }}>{app.protocol}</p>
               <p style={{ margin: '12px 0 4px', fontSize: '12px', color: '#94a3b8' }}>Decisão interna</p>
               <p style={{ margin: 0, fontSize: '13px', fontWeight: '600', color: '#334155' }}>{app.internal_decision || '—'}</p>
+              {(app.decline_reason || app.internal_decision_note) && (
+                <>
+                  <p style={{ margin: '12px 0 4px', fontSize: '12px', color: '#94a3b8' }}>Observação / Motivo</p>
+                  <p style={{ margin: 0, fontSize: '12.5px', color: '#475569' }}>{app.decline_reason || app.internal_decision_note}</p>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -631,7 +689,7 @@ export default function AdminSolicitacaoDetailPage() {
             <div style={{ display: 'flex', gap: '8px' }}>
               <button onClick={() => {
                 if (!declineReason.trim()) { alert('Informe o motivo da recusa.'); return; }
-                action('set_internal_decision', { decision: 'REJECTED', note: declineReason });
+                action('decline_credit', { reason: declineReason.trim() });
                 setShowDeclineModal(false);
               }}
                 disabled={actionLoading}

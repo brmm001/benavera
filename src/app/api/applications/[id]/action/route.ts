@@ -5,6 +5,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getSession, hasPermission } from '@/lib/auth';
 import {
   setInternalDecision,
+  approveCreditDirectly,
+  declineCreditDirectly,
+  reopenApplicationForReview,
   submitToPartner,
   recordPartnerResponse,
   createProposal,
@@ -61,6 +64,36 @@ export async function POST(
         const { decision, note } = body as { decision: InternalDecision; note?: string };
         const result = await setInternalDecision(id, decision, session, note);
         return NextResponse.json(result);
+      }
+
+      // ── Aprovar crédito diretamente ───────────────────────────────────────
+      case 'approve_credit': {
+        if (!hasPermission(session.role, 'APPROVE_REJECT_INTERNAL')) {
+          return NextResponse.json({ error: 'Sem permissão.' }, { status: 403 });
+        }
+        const { note } = body as { note?: string };
+        const result = await approveCreditDirectly(id, session, note);
+        return NextResponse.json(result, { status: result.success ? 200 : 400 });
+      }
+
+      // ── Negar / recusar crédito em qualquer etapa ativa ───────────────────
+      case 'decline_credit': {
+        if (!hasPermission(session.role, 'APPROVE_REJECT_INTERNAL')) {
+          return NextResponse.json({ error: 'Sem permissão.' }, { status: 403 });
+        }
+        const { reason, note } = body as { reason?: string; note?: string };
+        const result = await declineCreditDirectly(id, session, reason || note);
+        return NextResponse.json(result, { status: result.success ? 200 : 400 });
+      }
+
+      // ── Reabrir solicitação para nova análise ─────────────────────────────
+      case 'reopen_review': {
+        if (!hasPermission(session.role, 'APPROVE_REJECT_INTERNAL')) {
+          return NextResponse.json({ error: 'Sem permissão.' }, { status: 403 });
+        }
+        const { note } = body as { note?: string };
+        const result = await reopenApplicationForReview(id, session, note);
+        return NextResponse.json(result, { status: result.success ? 200 : 400 });
       }
 
       // ── Consultar todas as financeiras integradas (fan-out) ───────────────

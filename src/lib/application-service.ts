@@ -10,32 +10,49 @@ import { notifyApplicationStatusEmails } from './email-reports';
 // Define transições válidas de status
 const VALID_TRANSITIONS: Record<ApplicationStatus, ApplicationStatus[]> = {
   DRAFT: ['SUBMITTED'],
-  SUBMITTED: ['PRE_ANALYSIS', 'CANCELLED'],
-  PRE_ANALYSIS: ['PRE_ANALYSIS_APPROVED', 'PRE_ANALYSIS_REVIEW', 'PRE_ANALYSIS_DECLINED'],
-  PRE_ANALYSIS_APPROVED: ['INTERNAL_REVIEW', 'READY_FOR_LENDERS'],
-  PRE_ANALYSIS_REVIEW: ['INTERNAL_REVIEW', 'CANCELLED'],
-  PRE_ANALYSIS_DECLINED: ['DECLINED'],
-  AWAITING_PATIENT: ['SUBMITTED', 'CANCELLED'],
-  AWAITING_CLINIC: ['AWAITING_DOCUMENTS', 'INTERNAL_REVIEW', 'CANCELLED'],
-  AWAITING_DOCUMENTS: ['INTERNAL_REVIEW', 'CANCELLED'],
-  INTERNAL_REVIEW: ['READY_FOR_LENDERS', 'AWAITING_CLINIC', 'AWAITING_DOCUMENTS', 'DECLINED', 'CANCELLED'],
-  READY_FOR_LENDERS: ['SUBMITTED_TO_LENDER', 'DECLINED', 'CANCELLED'],
-  SUBMITTED_TO_LENDER: ['LENDER_ANALYSIS', 'CANCELLED'],
-  LENDER_ANALYSIS: ['PRE_APPROVED', 'OFFERS_AVAILABLE', 'DECLINED', 'INTERNAL_REVIEW'],
-  PRE_APPROVED: ['OFFERS_AVAILABLE', 'DECLINED'],
-  OFFERS_AVAILABLE: ['OFFER_SELECTED', 'EXPIRED', 'CANCELLED'],
-  OFFER_SELECTED: ['CONTRACT_PENDING', 'OFFERS_AVAILABLE'],
-  CONTRACT_PENDING: ['CONTRACT_SENT', 'CONTRACT_SIGNED', 'OFFERS_AVAILABLE', 'DECLINED', 'EXPIRED', 'CANCELLED'],
-  CONTRACT_SENT: ['CONTRACT_SIGNED', 'CANCELLED'],
-  CONTRACT_SIGNED: ['APPROVED'],
-  APPROVED: ['PAYOUT_SCHEDULED'],
+  SUBMITTED: ['PRE_ANALYSIS', 'INTERNAL_REVIEW', 'APPROVED', 'DECLINED', 'CANCELLED'],
+  PRE_ANALYSIS: ['PRE_ANALYSIS_APPROVED', 'PRE_ANALYSIS_REVIEW', 'PRE_ANALYSIS_DECLINED', 'INTERNAL_REVIEW', 'DECLINED'],
+  PRE_ANALYSIS_APPROVED: ['INTERNAL_REVIEW', 'READY_FOR_LENDERS', 'APPROVED', 'DECLINED'],
+  PRE_ANALYSIS_REVIEW: ['INTERNAL_REVIEW', 'READY_FOR_LENDERS', 'DECLINED', 'CANCELLED'],
+  PRE_ANALYSIS_DECLINED: ['DECLINED', 'INTERNAL_REVIEW'],
+  AWAITING_PATIENT: ['SUBMITTED', 'INTERNAL_REVIEW', 'DECLINED', 'CANCELLED'],
+  AWAITING_CLINIC: ['AWAITING_DOCUMENTS', 'INTERNAL_REVIEW', 'READY_FOR_LENDERS', 'APPROVED', 'DECLINED', 'CANCELLED'],
+  AWAITING_DOCUMENTS: ['INTERNAL_REVIEW', 'READY_FOR_LENDERS', 'APPROVED', 'DECLINED', 'CANCELLED'],
+  INTERNAL_REVIEW: ['READY_FOR_LENDERS', 'AWAITING_CLINIC', 'AWAITING_DOCUMENTS', 'OFFERS_AVAILABLE', 'APPROVED', 'DECLINED', 'CANCELLED'],
+  READY_FOR_LENDERS: ['SUBMITTED_TO_LENDER', 'OFFERS_AVAILABLE', 'APPROVED', 'DECLINED', 'CANCELLED', 'INTERNAL_REVIEW'],
+  SUBMITTED_TO_LENDER: ['LENDER_ANALYSIS', 'OFFERS_AVAILABLE', 'APPROVED', 'DECLINED', 'CANCELLED'],
+  LENDER_ANALYSIS: ['PRE_APPROVED', 'OFFERS_AVAILABLE', 'APPROVED', 'DECLINED', 'INTERNAL_REVIEW'],
+  PRE_APPROVED: ['OFFERS_AVAILABLE', 'APPROVED', 'DECLINED'],
+  OFFERS_AVAILABLE: ['OFFER_SELECTED', 'APPROVED', 'DECLINED', 'EXPIRED', 'CANCELLED'],
+  OFFER_SELECTED: ['CONTRACT_PENDING', 'OFFERS_AVAILABLE', 'APPROVED', 'DECLINED', 'CANCELLED'],
+  CONTRACT_PENDING: ['CONTRACT_SENT', 'CONTRACT_SIGNED', 'OFFERS_AVAILABLE', 'APPROVED', 'DECLINED', 'EXPIRED', 'CANCELLED'],
+  CONTRACT_SENT: ['CONTRACT_SIGNED', 'APPROVED', 'DECLINED', 'CANCELLED'],
+  CONTRACT_SIGNED: ['APPROVED', 'DECLINED'],
+  APPROVED: ['PAYOUT_SCHEDULED', 'INTERNAL_REVIEW', 'DECLINED'],
   PAYOUT_SCHEDULED: ['PAYOUT_COMPLETED'],
   PAYOUT_COMPLETED: ['TREATMENT_RELEASED'],
   TREATMENT_RELEASED: [],
-  DECLINED: [],
-  CANCELLED: [],
-  EXPIRED: [],
+  DECLINED: ['INTERNAL_REVIEW'],
+  CANCELLED: ['INTERNAL_REVIEW'],
+  EXPIRED: ['INTERNAL_REVIEW'],
 };
+
+export function resolveStatusForInternalDecision(
+  decision: InternalDecision
+): { nextStatus: ApplicationStatus | null; eventName: string } {
+  switch (decision) {
+    case 'APPROVED_TO_PROCEED':
+      return { nextStatus: 'READY_FOR_LENDERS', eventName: 'MOVED_TO_READY_FOR_LENDERS' };
+    case 'REJECTED':
+      return { nextStatus: 'DECLINED', eventName: 'APPLICATION_DECLINED' };
+    case 'NEEDS_INFORMATION':
+      return { nextStatus: 'AWAITING_CLINIC', eventName: 'MOVED_TO_AWAITING_CLINIC' };
+    case 'CANCELLED':
+      return { nextStatus: 'CANCELLED', eventName: 'APPLICATION_CANCELLED' };
+    default:
+      return { nextStatus: null, eventName: 'INTERNAL_DECISION' };
+  }
+}
 
 export function canTransition(from: ApplicationStatus, to: ApplicationStatus): boolean {
   return VALID_TRANSITIONS[from]?.includes(to) ?? false;
@@ -285,14 +302,109 @@ export async function setInternalDecision(
   decision: InternalDecision,
   actor: SessionPayload,
   note?: string
+): Promise<{ success: boolean; status?: ApplicationStatus; error?: string }> {
+  const existingRows = await sql`SELECT status FROM applications WHERE id = ${applicationId} LIMIT 1`;
+  if (!existingRows[0]) return { success: false, error: 'Solicitação não encontrada.' };
+  const oldStatus = String(existingRows[0].status) as ApplicationStatus;
+
+  const trimmedNote = note?.trim() || null;
+  const { nextStatus, eventName } = resolveStatusForInternalDecision(decision);
+
+  if (nextStatus === 'DECLINED') {
+    await sql`
+      UPDATE applications
+      SET
+        internal_decision = ${decision}::internal_decision,
+        internal_decision_note = ${trimmedNote},
+        internal_decision_at = NOW(),
+        internal_decision_by = ${actor.userId},
+        lender_decision = 'REJECTED'::lender_decision,
+        decline_reason = ${trimmedNote || 'Recusado na análise de crédito'},
+        status = 'DECLINED'::application_status,
+        updated_at = NOW()
+      WHERE id = ${applicationId}
+    `;
+  } else if (nextStatus === 'CANCELLED') {
+    await sql`
+      UPDATE applications
+      SET
+        internal_decision = ${decision}::internal_decision,
+        internal_decision_note = ${trimmedNote},
+        internal_decision_at = NOW(),
+        internal_decision_by = ${actor.userId},
+        cancel_reason = ${trimmedNote || 'Cancelado pela administração'},
+        status = 'CANCELLED'::application_status,
+        updated_at = NOW()
+      WHERE id = ${applicationId}
+    `;
+  } else if (nextStatus) {
+    await sql`
+      UPDATE applications
+      SET
+        internal_decision = ${decision}::internal_decision,
+        internal_decision_note = ${trimmedNote},
+        internal_decision_at = NOW(),
+        internal_decision_by = ${actor.userId},
+        status = ${nextStatus}::application_status,
+        updated_at = NOW()
+      WHERE id = ${applicationId}
+    `;
+  } else {
+    await sql`
+      UPDATE applications
+      SET
+        internal_decision = ${decision}::internal_decision,
+        internal_decision_note = ${trimmedNote},
+        internal_decision_at = NOW(),
+        internal_decision_by = ${actor.userId},
+        updated_at = NOW()
+      WHERE id = ${applicationId}
+    `;
+  }
+
+  await logEvent({
+    applicationId,
+    actorType: 'USER',
+    actorId: actor.userId,
+    actorName: actor.name,
+    event: eventName,
+    oldStatus,
+    newStatus: nextStatus || oldStatus,
+    metadata: { decision, note: trimmedNote },
+  });
+
+  if (nextStatus === 'DECLINED' || nextStatus === 'AWAITING_CLINIC' || nextStatus === 'CANCELLED') {
+    notifyApplicationStatusEmails(applicationId, nextStatus).catch(() => {});
+  }
+
+  return { success: true, status: nextStatus || oldStatus };
+}
+
+// ── Aprovar crédito diretamente (Admin / Analista) ───────────────────────────
+export async function approveCreditDirectly(
+  applicationId: string,
+  actor: SessionPayload,
+  note?: string
 ): Promise<{ success: boolean; error?: string }> {
+  const existingRows = await sql`SELECT status FROM applications WHERE id = ${applicationId} LIMIT 1`;
+  if (!existingRows[0]) return { success: false, error: 'Solicitação não encontrada.' };
+  const oldStatus = String(existingRows[0].status) as ApplicationStatus;
+  if (['PAYOUT_COMPLETED', 'TREATMENT_RELEASED'].includes(oldStatus)) {
+    return { success: false, error: 'Esta solicitação já foi paga/concluída.' };
+  }
+
+  const trimmedNote = note?.trim() || null;
   await sql`
     UPDATE applications
     SET
-      internal_decision = ${decision}::internal_decision,
-      internal_decision_note = ${note || null},
+      status = 'APPROVED'::application_status,
+      internal_decision = 'APPROVED_TO_PROCEED'::internal_decision,
+      lender_decision = 'APPROVED'::lender_decision,
+      internal_decision_note = COALESCE(${trimmedNote}, internal_decision_note),
       internal_decision_at = NOW(),
-      internal_decision_by = ${actor.userId}
+      internal_decision_by = ${actor.userId},
+      decline_reason = NULL,
+      updated_at = NOW()
     WHERE id = ${applicationId}
   `;
 
@@ -301,23 +413,96 @@ export async function setInternalDecision(
     actorType: 'USER',
     actorId: actor.userId,
     actorName: actor.name,
-    event: 'INTERNAL_DECISION',
-    metadata: { decision, note },
+    event: 'CREDIT_APPROVED',
+    oldStatus,
+    newStatus: 'APPROVED',
+    metadata: { note: trimmedNote },
   });
 
-  // Se aprovado para continuar, mover para ready
-  if (decision === 'APPROVED_TO_PROCEED') {
-    await sql`
-      UPDATE applications SET status = 'READY_FOR_LENDERS'
-      WHERE id = ${applicationId} AND status IN ('INTERNAL_REVIEW', 'PRE_ANALYSIS_APPROVED')
-    `;
-    await logEvent({
-      applicationId,
-      actorType: 'SYSTEM',
-      event: 'MOVED_TO_READY_FOR_LENDERS',
-      newStatus: 'READY_FOR_LENDERS',
-    });
+  notifyApplicationStatusEmails(applicationId, 'APPROVED').catch(() => {});
+  return { success: true };
+}
+
+// ── Negar / Recusar crédito em qualquer etapa ativa ──────────────────────────
+export async function declineCreditDirectly(
+  applicationId: string,
+  actor: SessionPayload,
+  reason?: string
+): Promise<{ success: boolean; error?: string }> {
+  const existingRows = await sql`SELECT status FROM applications WHERE id = ${applicationId} LIMIT 1`;
+  if (!existingRows[0]) return { success: false, error: 'Solicitação não encontrada.' };
+  const oldStatus = String(existingRows[0].status) as ApplicationStatus;
+  if (['PAYOUT_COMPLETED', 'TREATMENT_RELEASED'].includes(oldStatus)) {
+    return { success: false, error: 'Não é possível recusar uma solicitação já paga/concluída.' };
   }
+
+  const finalReason = reason?.trim() || 'Crédito não aprovado na análise.';
+  await sql`
+    UPDATE applications
+    SET
+      status = 'DECLINED'::application_status,
+      internal_decision = 'REJECTED'::internal_decision,
+      lender_decision = 'REJECTED'::lender_decision,
+      internal_decision_note = ${finalReason},
+      decline_reason = ${finalReason},
+      internal_decision_at = NOW(),
+      internal_decision_by = ${actor.userId},
+      updated_at = NOW()
+    WHERE id = ${applicationId}
+  `;
+
+  await logEvent({
+    applicationId,
+    actorType: 'USER',
+    actorId: actor.userId,
+    actorName: actor.name,
+    event: 'CREDIT_DECLINED',
+    oldStatus,
+    newStatus: 'DECLINED',
+    metadata: { reason: finalReason },
+  });
+
+  notifyApplicationStatusEmails(applicationId, 'DECLINED').catch(() => {});
+  return { success: true };
+}
+
+// ── Reabrir solicitação para revisão interna ─────────────────────────────────
+export async function reopenApplicationForReview(
+  applicationId: string,
+  actor: SessionPayload,
+  note?: string
+): Promise<{ success: boolean; error?: string }> {
+  const existingRows = await sql`SELECT status FROM applications WHERE id = ${applicationId} LIMIT 1`;
+  if (!existingRows[0]) return { success: false, error: 'Solicitação não encontrada.' };
+  const oldStatus = String(existingRows[0].status) as ApplicationStatus;
+  if (['PAYOUT_COMPLETED', 'TREATMENT_RELEASED'].includes(oldStatus)) {
+    return { success: false, error: 'Não é possível reabrir uma solicitação já paga/concluída.' };
+  }
+
+  const trimmedNote = note?.trim() || 'Reaberto para nova análise de crédito.';
+  await sql`
+    UPDATE applications
+    SET
+      status = 'INTERNAL_REVIEW'::application_status,
+      internal_decision = 'PENDING'::internal_decision,
+      lender_decision = 'NOT_SUBMITTED'::lender_decision,
+      decline_reason = NULL,
+      cancel_reason = NULL,
+      internal_decision_note = ${trimmedNote},
+      updated_at = NOW()
+    WHERE id = ${applicationId}
+  `;
+
+  await logEvent({
+    applicationId,
+    actorType: 'USER',
+    actorId: actor.userId,
+    actorName: actor.name,
+    event: 'APPLICATION_REOPENED_FOR_REVIEW',
+    oldStatus,
+    newStatus: 'INTERNAL_REVIEW',
+    metadata: { note: trimmedNote },
+  });
 
   return { success: true };
 }
