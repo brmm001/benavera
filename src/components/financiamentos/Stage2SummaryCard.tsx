@@ -1,6 +1,6 @@
 'use client';
 // src/components/financiamentos/Stage2SummaryCard.tsx
-// Exibição estruturada da ficha completa da Etapa 2 (Clínica e Backoffice Admin)
+// Exibição estruturada da ficha completa de crédito (Etapa 1 + informações complementares da Etapa 2)
 
 import type { FinancingReferenceItem } from '@/lib/financing-fields';
 
@@ -27,6 +27,12 @@ function fmtDateTime(val: unknown): string {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+function fmtMoney(val: unknown): string {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(n);
 }
 
 function FieldItem({ label, value }: { label: string; value?: string | null }) {
@@ -57,7 +63,8 @@ export default function Stage2SummaryCard({
       s2.beneficioMatricula ||
       app?.patient_beneficio_matricula ||
       s2.nomeMae ||
-      app?.patient_nome_mae
+      app?.patient_nome_mae ||
+      app?.patient_sexo
   );
 
   if (!hasAnyData) return null;
@@ -67,6 +74,20 @@ export default function Stage2SummaryCard({
     : Array.isArray(app?.patient_referencias)
       ? app.patient_referencias
       : [];
+
+  const hasExtraStage2 = Boolean(
+    app?.stage2_submitted_at ||
+      s2.profissao ||
+      app?.patient_profissao ||
+      s2.vinculo ||
+      app?.patient_vinculo ||
+      s2.rendaMensal ||
+      app?.patient_renda ||
+      s2.empresaNome ||
+      s2.bancoNome ||
+      s2.chavePix ||
+      s2.observacoesComplementares
+  );
 
   return (
     <div style={{ background: '#fff', borderRadius: '14px', padding: '24px', border: '1px solid #e0e7ff', marginBottom: '20px' }}>
@@ -84,14 +105,14 @@ export default function Stage2SummaryCard({
               marginBottom: '6px',
             }}
           >
-            ETAPA 2 — FICHA COMPLETA DE CRÉDITO
+            FICHA COMPLETA DE CRÉDITO
           </span>
           <h2 style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: '#1c1d4c' }}>
-            Informações complementares enviadas
+            Dados completos do titular {app?.stage2_submitted_at ? '+ Etapa 2' : '(Etapa 1)'}
           </h2>
           {app?.stage2_submitted_at && (
-            <p style={{ margin: '2px 0 0', fontSize: '12px', color: '#64748b' }}>
-              Enviada em {fmtDateTime(app.stage2_submitted_at)}
+            <p style={{ margin: '2px 0 0', fontSize: '12px', color: '#059669', fontWeight: 600 }}>
+              ✓ Etapa 2 (+ infos) enviada em {fmtDateTime(app.stage2_submitted_at)}
             </p>
           )}
         </div>
@@ -115,6 +136,31 @@ export default function Stage2SummaryCard({
           </button>
         )}
       </div>
+
+      {/* Informações Complementares — Etapa 2 (+ infos) */}
+      {hasExtraStage2 && (
+        <div style={{ background: '#f5f3ff', border: '1px solid #ddd6fe', borderRadius: '12px', padding: '16px', marginBottom: '20px' }}>
+          <h3 style={{ margin: '0 0 12px', fontSize: '12px', fontWeight: 800, color: '#4c1d95', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+            Etapa 2 — Informações Complementares (+ infos)
+          </h3>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '12px' }}>
+            <FieldItem label="Profissão / Ocupação" value={s2.profissao || app?.patient_profissao} />
+            <FieldItem label="Vínculo" value={s2.vinculo || app?.patient_vinculo} />
+            <FieldItem label="Renda Mensal" value={fmtMoney(s2.rendaMensal ?? app?.patient_renda)} />
+            <FieldItem label="Empresa / Fonte Pagadora" value={s2.empresaNome} />
+            <FieldItem label="Tempo na Atividade" value={s2.tempoAtividade} />
+            <FieldItem label="Telefone Comercial" value={s2.telefoneComercial} />
+            <FieldItem label="Banco" value={s2.bancoNome} />
+            <FieldItem label="Agência / Conta" value={[s2.bancoAgencia, s2.bancoConta].filter(Boolean).join(' / ') || '—'} />
+            <FieldItem label="Chave PIX" value={s2.chavePix} />
+          </div>
+          {s2.observacoesComplementares && (
+            <div style={{ marginTop: '12px', paddingTop: '10px', borderTop: '1px solid #e9d5ff' }}>
+              <FieldItem label="Observações Complementares" value={s2.observacoesComplementares} />
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Dados Pessoais */}
       <h3 style={{ margin: '0 0 12px', fontSize: '12px', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.06em' }}>

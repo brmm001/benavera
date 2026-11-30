@@ -5,7 +5,10 @@ import { sql } from './benavera-db';
 import type { ApplicationStatus, InternalDecision } from './benavera-db';
 import { isBenaveraStaff, type SessionPayload } from './auth';
 import { notifyApplicationStatusEmails } from './email-reports';
-import { validateStage2FinancingPayload, type Stage2FinancingData } from './financing-fields';
+import {
+  validateStage2ComplementaryPayload,
+  type Stage2FinancingData,
+} from './financing-fields';
 
 // ── State Machine ────────────────────────────────────────────────────────────
 // Define transições válidas de status
@@ -531,7 +534,7 @@ export async function requestFinancingStage2(
 
   const trimmedNote =
     note?.trim() ||
-    'Etapa 1 liberada! Preencha os dados completos da Etapa 2 (dados pessoais, RG, benefício, endereço e referências) para prosseguirmos com a análise de crédito.';
+    'Etapa 1 liberada! Preencha as informações complementares da Etapa 2 (renda mensal, profissão, vínculo, dados bancários e observações solicitadas) para concluirmos a análise de crédito.';
 
   await sql`
     UPDATE applications
@@ -631,7 +634,9 @@ export async function submitFinancingStage2(
     };
   }
 
-  const validation = validateStage2FinancingPayload(rawPayload);
+  const validation = validateStage2ComplementaryPayload(rawPayload, {
+    requireExtraInfo: !staff,
+  });
   if (!validation.ok) {
     return {
       success: false,
@@ -645,7 +650,7 @@ export async function submitFinancingStage2(
   const referenciasJson = JSON.stringify(d.referencias);
   const stage2Json = JSON.stringify(d);
 
-  // Atualizar cadastro completo do paciente/titular
+  // Atualizar cadastro completo do paciente/titular + informações complementares (renda, profissão, vínculo)
   if (app.patient_id) {
     await sql`
       UPDATE patients
@@ -676,6 +681,9 @@ export async function submitFinancingStage2(
         cidade = ${d.cidade},
         estado = ${d.estado},
         referencias = ${referenciasJson}::jsonb,
+        profissao = COALESCE(${d.profissao || null}, profissao),
+        vinculo = COALESCE(${d.vinculo || null}, vinculo),
+        renda_mensal = COALESCE(${d.rendaMensal ?? null}, renda_mensal),
         updated_at = NOW()
       WHERE id = ${String(app.patient_id)}::uuid
     `;

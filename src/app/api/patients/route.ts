@@ -2,7 +2,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth';
 import { sql } from '@/lib/benavera-db';
-import { formatCpfCnpj, isValidCpfCnpjLength, maskCpfCnpj } from '@/lib/financing-fields';
+import {
+  formatCep,
+  formatCpfCnpj,
+  formatPhoneBR,
+  isValidCpfCnpjLength,
+  maskCpfCnpj,
+  normalizeDateInput,
+  validateStage2FinancingPayload,
+} from '@/lib/financing-fields';
 
 export async function GET(request: NextRequest) {
   const session = await getSession();
@@ -19,7 +27,12 @@ export async function GET(request: NextRequest) {
     let rows;
     if (id) {
       rows = await sql`
-        SELECT id, nome, cpf, data_nascimento, celular, email
+        SELECT
+          id, nome, cpf, data_nascimento, sexo, estado_civil, nacionalidade, naturalidade,
+          alfabetizado, telefone, celular, email, nome_mae, nome_pai,
+          rg_numero, rg_orgao_emissor, rg_data_emissao, rg_estado, beneficio_matricula,
+          cep, logradouro, numero, complemento, bairro, cidade, estado,
+          renda_mensal, profissao, vinculo, referencias
         FROM patients
         WHERE clinic_id = ${clinicId} AND id = ${id}
         LIMIT 1
@@ -27,7 +40,12 @@ export async function GET(request: NextRequest) {
     } else if (search) {
       const q = `%${search}%`;
       rows = await sql`
-        SELECT id, nome, cpf, data_nascimento, celular, email
+        SELECT
+          id, nome, cpf, data_nascimento, sexo, estado_civil, nacionalidade, naturalidade,
+          alfabetizado, telefone, celular, email, nome_mae, nome_pai,
+          rg_numero, rg_orgao_emissor, rg_data_emissao, rg_estado, beneficio_matricula,
+          cep, logradouro, numero, complemento, bairro, cidade, estado,
+          renda_mensal, profissao, vinculo, referencias
         FROM patients
         WHERE clinic_id = ${clinicId}
           AND (nome ILIKE ${q} OR cpf ILIKE ${q} OR celular ILIKE ${q})
@@ -35,19 +53,23 @@ export async function GET(request: NextRequest) {
       `;
     } else {
       rows = await sql`
-        SELECT id, nome, cpf, data_nascimento, celular, email
+        SELECT
+          id, nome, cpf, data_nascimento, sexo, estado_civil, nacionalidade, naturalidade,
+          alfabetizado, telefone, celular, email, nome_mae, nome_pai,
+          rg_numero, rg_orgao_emissor, rg_data_emissao, rg_estado, beneficio_matricula,
+          cep, logradouro, numero, complemento, bairro, cidade, estado,
+          renda_mensal, profissao, vinculo, referencias
         FROM patients WHERE clinic_id = ${clinicId}
         ORDER BY nome ASC LIMIT 50
       `;
     }
 
-    // Mascarar CPF/CNPJ
     const patients = rows.map(p => ({
       ...p,
       cpf_masked: maskCpfCnpj(p.cpf),
     }));
 
-    return NextResponse.json({ patients });
+    return NextResponse.json({ patients }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (err) {
     console.error('[Patients GET]', err);
     return NextResponse.json({ error: 'Erro ao buscar pacientes.' }, { status: 500 });
@@ -68,8 +90,82 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json();
-    const { nome, cpf, dataNascimento, celular, email } = body;
 
+    // Fluxo completo do formulário de financiamento (Etapa 1)
+    if (body.fullValidation) {
+      const validation = validateStage2FinancingPayload(body);
+      if (!validation.ok) {
+        return NextResponse.json(
+          { error: validation.errors[0], errors: validation.errors },
+          { status: 400 }
+        );
+      }
+      const d = validation.data;
+      const referenciasJson = JSON.stringify(d.referencias);
+
+      // Se veio patientId da própria clínica ou já existe mesmo CPF/CNPJ na clínica, atualiza todos os campos
+      const existing = body.patientId
+        ? await sql`SELECT id FROM patients WHERE clinic_id = ${clinicId} AND id = ${String(body.patientId)}::uuid LIMIT 1`
+        : await sql`SELECT id FROM patients WHERE clinic_id = ${clinicId} AND cpf = ${d.cpfCnpj} LIMIT 1`;
+
+      if (existing[0]) {
+        const pid = String(existing[0].id);
+        await sql`
+          UPDATE patients
+          SET
+            cpf = ${d.cpfCnpj},
+            nome = ${d.nome},
+            data_nascimento = ${d.dataNascimento}::date,
+            sexo = ${d.sexo},
+            estado_civil = ${d.estadoCivil || null},
+            nacionalidade = ${d.nacionalidade},
+            naturalidade = ${d.naturalidade},
+            alfabetizado = ${d.alfabetizado},
+            telefone = ${d.telefone || null},
+            celular = ${d.celular},
+            email = ${d.email},
+            nome_mae = ${d.nomeMae},
+            nome_pai = ${d.nomePai || null},
+            rg_numero = ${d.rgNumero},
+            rg_orgao_emissor = ${d.rgOrgaoEmissor},
+            rg_data_emissao = ${d.rgDataEmissao}::date,
+            rg_estado = ${d.rgEstado},
+            beneficio_matricula = ${d.beneficioMatricula},
+            cep = ${d.cep},
+            logradouro = ${d.logradouro},
+            numero = ${d.numero},
+            bairro = ${d.bairro},
+            complemento = ${d.complemento || null},
+            cidade = ${d.cidade},
+            estado = ${d.estado},
+            referencias = ${referenciasJson}::jsonb,
+            updated_at = NOW()
+          WHERE id = ${pid}::uuid AND clinic_id = ${clinicId}
+        `;
+        return NextResponse.json({ id: pid, existing: true });
+      }
+
+      const rows = await sql`
+        INSERT INTO patients (
+          clinic_id, nome, cpf, data_nascimento, sexo, estado_civil,
+          nacionalidade, naturalidade, alfabetizado, telefone, celular, email,
+          nome_mae, nome_pai, rg_numero, rg_orgao_emissor, rg_data_emissao, rg_estado,
+          beneficio_matricula, cep, logradouro, numero, bairro, complemento,
+          cidade, estado, referencias
+        ) VALUES (
+          ${clinicId}, ${d.nome}, ${d.cpfCnpj}, ${d.dataNascimento}::date, ${d.sexo}, ${d.estadoCivil || null},
+          ${d.nacionalidade}, ${d.naturalidade}, ${d.alfabetizado}, ${d.telefone || null}, ${d.celular}, ${d.email},
+          ${d.nomeMae}, ${d.nomePai || null}, ${d.rgNumero}, ${d.rgOrgaoEmissor}, ${d.rgDataEmissao}::date, ${d.rgEstado},
+          ${d.beneficioMatricula}, ${d.cep}, ${d.logradouro}, ${d.numero}, ${d.bairro}, ${d.complemento || null},
+          ${d.cidade}, ${d.estado}, ${referenciasJson}::jsonb
+        )
+        RETURNING id
+      `;
+      return NextResponse.json({ id: String(rows[0].id), existing: false }, { status: 201 });
+    }
+
+    // Fluxo simples retrocompatível (cadastro rápido em /pacientes)
+    const { nome, cpf, dataNascimento, celular, email } = body;
     if (!nome || !cpf) {
       return NextResponse.json({ error: 'Nome e CPF/CNPJ são obrigatórios.' }, { status: 400 });
     }
@@ -79,7 +175,6 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.' }, { status: 400 });
     }
 
-    // Verificar se paciente já existe nesta clínica
     const existing = await sql`
       SELECT id FROM patients WHERE clinic_id = ${clinicId} AND cpf = ${formattedDoc}
     `;
@@ -88,9 +183,22 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ id: String(existing[0].id), existing: true });
     }
 
+    const dob = normalizeDateInput(dataNascimento) || null;
     const rows = await sql`
-      INSERT INTO patients (clinic_id, nome, cpf, data_nascimento, celular, email)
-      VALUES (${clinicId}, ${String(nome).trim()}, ${formattedDoc}, ${dataNascimento || null}, ${celular || null}, ${email || null})
+      INSERT INTO patients (
+        clinic_id, nome, cpf, data_nascimento, celular, email,
+        cep, logradouro, numero, bairro, complemento, cidade, estado
+      ) VALUES (
+        ${clinicId}, ${String(nome).trim()}, ${formattedDoc}, ${dob}::date,
+        ${celular ? formatPhoneBR(String(celular)) : null}, ${email ? String(email).trim().toLowerCase() : null},
+        ${body.cep ? formatCep(String(body.cep)) : null},
+        ${body.logradouro ? String(body.logradouro).trim() : null},
+        ${body.numero ? String(body.numero).trim() : null},
+        ${body.bairro ? String(body.bairro).trim() : null},
+        ${body.complemento ? String(body.complemento).trim() : null},
+        ${body.cidade ? String(body.cidade).trim() : null},
+        ${body.estado ? String(body.estado).trim().toUpperCase().slice(0, 2) : null}
+      )
       RETURNING id
     `;
 

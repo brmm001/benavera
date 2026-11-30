@@ -48,6 +48,17 @@ export const TIPO_REFERENCIA_OPTIONS = [
 ] as const;
 export type TipoReferenciaOption = (typeof TIPO_REFERENCIA_OPTIONS)[number];
 
+export const VINCULO_OCUPACAO_OPTIONS = [
+  'CLT / ASSALARIADO',
+  'AUTÔNOMO / PROFISSIONAL LIBERAL',
+  'EMPRESÁRIO / SÓCIO',
+  'SERVIDOR PÚBLICO',
+  'APOSENTADO / PENSIONISTA',
+  'ESTUDANTE',
+  'OUTROS',
+] as const;
+export type VinculoOcupacaoOption = (typeof VINCULO_OCUPACAO_OPTIONS)[number];
+
 export const ORGAO_EMISSOR_OPTIONS = [
   'ABNC - ACADEMIA BRASILEIRA DE NEUROCIRURGIA',
   'AGU - ADVOCACIA-GERAL DA UNIÃO',
@@ -284,6 +295,49 @@ export interface Stage2FinancingData {
   estado: string;
   // Referências
   referencias: FinancingReferenceItem[];
+  // Informações complementares (+ infos da Etapa 2 — opcionais na Etapa 1)
+  profissao?: string;
+  vinculo?: string;
+  rendaMensal?: number | null;
+  empresaNome?: string;
+  tempoAtividade?: string;
+  telefoneComercial?: string;
+  bancoNome?: string;
+  bancoAgencia?: string;
+  bancoConta?: string;
+  chavePix?: string;
+  observacoesComplementares?: string;
+}
+
+export function createEmptyBorrowerForm(): Stage2FinancingData {
+  return {
+    cpfCnpj: '',
+    nome: '',
+    dataNascimento: '',
+    sexo: '',
+    estadoCivil: '',
+    nacionalidade: '',
+    naturalidade: '',
+    alfabetizado: '',
+    telefone: '',
+    celular: '',
+    email: '',
+    nomeMae: '',
+    nomePai: '',
+    rgNumero: '',
+    rgOrgaoEmissor: '',
+    rgDataEmissao: '',
+    rgEstado: '',
+    beneficioMatricula: '',
+    cep: '',
+    logradouro: '',
+    numero: '',
+    bairro: '',
+    complemento: '',
+    cidade: '',
+    estado: '',
+    referencias: [{ nome: '', telefone: '', tipo: '' }],
+  };
 }
 
 export function onlyDigits(value: string): string {
@@ -485,6 +539,28 @@ export function validateStage2FinancingPayload(
     return { ok: false, errors };
   }
 
+  // Campos complementares da Etapa 2 (+ infos)
+  const profissao = str('profissao');
+  const vinculo = str('vinculo').toUpperCase();
+  const rendaRaw = input.rendaMensal;
+  let rendaMensal: number | null = null;
+  if (rendaRaw !== undefined && rendaRaw !== null && String(rendaRaw).trim() !== '') {
+    const cleaned = String(rendaRaw).replace(/[R$\s.]/g, '').replace(',', '.');
+    const parsed = Number(cleaned);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      rendaMensal = Math.round(parsed * 100) / 100;
+    }
+  }
+  const empresaNome = str('empresaNome');
+  const tempoAtividade = str('tempoAtividade');
+  const telefoneComercialRaw = str('telefoneComercial');
+  const telefoneComercial = telefoneComercialRaw ? formatPhoneBR(telefoneComercialRaw) : '';
+  const bancoNome = str('bancoNome');
+  const bancoAgencia = str('bancoAgencia');
+  const bancoConta = str('bancoConta');
+  const chavePix = str('chavePix');
+  const observacoesComplementares = str('observacoesComplementares');
+
   return {
     ok: true,
     data: {
@@ -514,8 +590,54 @@ export function validateStage2FinancingPayload(
       cidade,
       estado,
       referencias,
+      ...(profissao ? { profissao } : {}),
+      ...(vinculo ? { vinculo } : {}),
+      ...(rendaMensal !== null ? { rendaMensal } : {}),
+      ...(empresaNome ? { empresaNome } : {}),
+      ...(tempoAtividade ? { tempoAtividade } : {}),
+      ...(telefoneComercial ? { telefoneComercial } : {}),
+      ...(bancoNome ? { bancoNome } : {}),
+      ...(bancoAgencia ? { bancoAgencia } : {}),
+      ...(bancoConta ? { bancoConta } : {}),
+      ...(chavePix ? { chavePix } : {}),
+      ...(observacoesComplementares ? { observacoesComplementares } : {}),
     },
   };
+}
+
+export function validateStage2ComplementaryPayload(
+  raw: unknown,
+  opts: { requireExtraInfo?: boolean } = {}
+): { ok: true; data: Stage2FinancingData } | { ok: false; errors: string[] } {
+  const base = validateStage2FinancingPayload(raw);
+  const input = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const extraErrors: string[] = [];
+
+  if (opts.requireExtraInfo) {
+    const profissao = String(input.profissao ?? '').trim();
+    const vinculo = String(input.vinculo ?? '').trim();
+    const rendaRaw = String(input.rendaMensal ?? '').trim();
+    const cleaned = rendaRaw.replace(/[R$\s.]/g, '').replace(',', '.');
+    const parsed = Number(cleaned);
+
+    if (profissao.length < 2) {
+      extraErrors.push('Profissão / Ocupação é obrigatória na Etapa 2.');
+    }
+    if (!vinculo) {
+      extraErrors.push('Vínculo profissional é obrigatório na Etapa 2.');
+    }
+    if (!rendaRaw || !Number.isFinite(parsed) || parsed <= 0) {
+      extraErrors.push('Renda Mensal (R$) válida é obrigatória na Etapa 2.');
+    }
+  }
+
+  if (!base.ok) {
+    return { ok: false, errors: [...base.errors, ...extraErrors] };
+  }
+  if (extraErrors.length > 0) {
+    return { ok: false, errors: extraErrors };
+  }
+  return base;
 }
 
 export function getStageBadgeInfo(creditStage?: number | null, stage2Status?: string | null): {

@@ -11,12 +11,15 @@ import {
   SEXO_OPTIONS,
   TIPO_REFERENCIA_OPTIONS,
   UF_OPTIONS,
+  VINCULO_OCUPACAO_OPTIONS,
+  createEmptyBorrowerForm,
   formatCep,
   formatCpfCnpj,
   formatPhoneBR,
   getStageBadgeInfo,
   isValidCpfCnpjLength,
   maskCpfCnpj,
+  validateStage2ComplementaryPayload,
   validateStage2FinancingPayload,
 } from '../src/lib/financing-fields';
 
@@ -144,5 +147,35 @@ describe('Financiamento Etapa 2 — Validação Estrita de Payload', () => {
     assert.equal(getStageBadgeInfo(2, 'PENDING').shortLabel, 'Etapa 2 pendente');
     assert.equal(getStageBadgeInfo(2, 'SUBMITTED').shortLabel, 'Etapa 2 enviada');
     assert.equal(getStageBadgeInfo(2, 'APPROVED').shortLabel, 'Etapa 2 aprovada');
+  });
+
+  it('valida campos complementares (+ infos) da Etapa 2 e cria formulário vazio com 1 referência', () => {
+    const empty = createEmptyBorrowerForm();
+    assert.equal(empty.referencias.length, 1);
+    assert.ok(VINCULO_OCUPACAO_OPTIONS.length >= 6);
+
+    const missingExtra = validateStage2ComplementaryPayload(makeValidPayload(), { requireExtraInfo: true });
+    assert.equal(missingExtra.ok, false);
+    if (!missingExtra.ok) {
+      assert.ok(missingExtra.errors.some(e => e.includes('Profissão')));
+      assert.ok(missingExtra.errors.some(e => e.includes('Renda Mensal')));
+    }
+
+    const completeStage2 = validateStage2ComplementaryPayload(
+      makeValidPayload({
+        profissao: 'Dentista',
+        vinculo: 'AUTÔNOMO / PROFISSIONAL LIBERAL',
+        rendaMensal: 'R$ 8.500,00',
+        empresaNome: 'Consultório Próprio',
+        bancoNome: 'Itaú',
+        chavePix: 'maria@exemplo.com.br',
+      }),
+      { requireExtraInfo: true }
+    );
+    assert.equal(completeStage2.ok, true);
+    if (completeStage2.ok) {
+      assert.equal(completeStage2.data.rendaMensal, 8500);
+      assert.equal(completeStage2.data.profissao, 'Dentista');
+    }
   });
 });

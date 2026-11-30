@@ -1,22 +1,16 @@
 'use client';
 // src/components/financiamentos/Stage2CreditForm.tsx
-// Formulário completo da Etapa 2 do financiamento (Dados Pessoais, RG, Benefício, Endereço e Referências)
+// Formulário da Etapa 2 (+ informações complementares: renda, profissão, vínculo, dados bancários e revisão da ficha)
 
-import { useState, useMemo } from 'react';
+import { useState } from 'react';
+import BorrowerFieldsSection from './BorrowerFieldsSection';
 import {
-  ALFABETIZADO_OPTIONS,
-  CORREIOS_BUSCA_CEP_URL,
-  ESTADO_CIVIL_OPTIONS,
-  NACIONALIDADE_OPTIONS,
-  ORGAO_EMISSOR_OPTIONS,
-  SEXO_OPTIONS,
-  TIPO_REFERENCIA_OPTIONS,
-  UF_OPTIONS,
+  VINCULO_OCUPACAO_OPTIONS,
   formatCep,
   formatCpfCnpj,
   formatPhoneBR,
   normalizeDateInput,
-  onlyDigits,
+  validateStage2ComplementaryPayload,
   validateStage2FinancingPayload,
   type FinancingReferenceItem,
   type Stage2FinancingData,
@@ -78,6 +72,17 @@ function buildInitialForm(app: Record<string, any>): Stage2FinancingData {
     cidade: String(s2.cidade || app?.patient_cidade || ''),
     estado: String(s2.estado || app?.patient_estado || ''),
     referencias,
+    profissao: String(s2.profissao || app?.patient_profissao || ''),
+    vinculo: String(s2.vinculo || app?.patient_vinculo || ''),
+    rendaMensal: s2.rendaMensal ?? (app?.patient_renda ? Number(app.patient_renda) : null),
+    empresaNome: String(s2.empresaNome || ''),
+    tempoAtividade: String(s2.tempoAtividade || ''),
+    telefoneComercial: formatPhoneBR(String(s2.telefoneComercial || '')),
+    bancoNome: String(s2.bancoNome || ''),
+    bancoAgencia: String(s2.bancoAgencia || ''),
+    bancoConta: String(s2.bancoConta || ''),
+    chavePix: String(s2.chavePix || ''),
+    observacoesComplementares: String(s2.observacoesComplementares || ''),
   };
 }
 
@@ -113,6 +118,11 @@ const sectionTitleStyle: React.CSSProperties = {
   letterSpacing: '0.06em',
 };
 
+function formatCurrencyInput(num?: number | null): string {
+  if (!num || !Number.isFinite(num)) return '';
+  return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(num);
+}
+
 export default function Stage2CreditForm({
   applicationId,
   initialApp,
@@ -122,80 +132,15 @@ export default function Stage2CreditForm({
   onCancel,
 }: Stage2CreditFormProps) {
   const [form, setForm] = useState<Stage2FinancingData>(() => buildInitialForm(initialApp));
-  const [orgaoSearch, setOrgaoSearch] = useState('');
-  const [cepLoading, setCepLoading] = useState(false);
-  const [cepFeedback, setCepFeedback] = useState<string | null>(null);
+  const [rendaStr, setRendaStr] = useState<string>(() => formatCurrencyInput(buildInitialForm(initialApp).rendaMensal));
+  const stage1AlreadyComplete = validateStage2FinancingPayload(buildInitialForm(initialApp)).ok;
+  const [showBorrowerReview, setShowBorrowerReview] = useState<boolean>(mode === 'admin' || !stage1AlreadyComplete);
   const [submitting, setSubmitting] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const filteredOrgaos = useMemo(() => {
-    const q = orgaoSearch.trim().toUpperCase();
-    if (!q) return ORGAO_EMISSOR_OPTIONS;
-    const matches = ORGAO_EMISSOR_OPTIONS.filter(o => o.toUpperCase().includes(q));
-    if (form.rgOrgaoEmissor && !matches.includes(form.rgOrgaoEmissor as (typeof ORGAO_EMISSOR_OPTIONS)[number])) {
-      return [form.rgOrgaoEmissor, ...matches];
-    }
-    return matches;
-  }, [orgaoSearch, form.rgOrgaoEmissor]);
-
   function setField<K extends keyof Stage2FinancingData>(key: K, value: Stage2FinancingData[K]) {
     setForm(prev => ({ ...prev, [key]: value }));
-  }
-
-  function updateReference(index: number, field: keyof FinancingReferenceItem, value: string) {
-    setForm(prev => {
-      const next = [...prev.referencias];
-      next[index] = {
-        ...next[index],
-        [field]: field === 'telefone' ? formatPhoneBR(value) : value,
-      };
-      return { ...prev, referencias: next };
-    });
-  }
-
-  function addReference() {
-    setForm(prev => ({
-      ...prev,
-      referencias: [...prev.referencias, { nome: '', telefone: '', tipo: '' }],
-    }));
-  }
-
-  function removeReference(index: number) {
-    setForm(prev => {
-      if (prev.referencias.length <= 1) return prev;
-      return {
-        ...prev,
-        referencias: prev.referencias.filter((_, idx) => idx !== index),
-      };
-    });
-  }
-
-  async function lookupCep(cepValue: string) {
-    const digits = onlyDigits(cepValue);
-    if (digits.length !== 8) return;
-    setCepLoading(true);
-    setCepFeedback(null);
-    try {
-      const res = await fetch(`https://viacep.com.br/ws/${digits}/json/`);
-      const data = await res.json();
-      if (data?.erro) {
-        setCepFeedback('CEP não encontrado. Preencha o endereço manualmente.');
-      } else {
-        setForm(prev => ({
-          ...prev,
-          logradouro: data.logradouro || prev.logradouro,
-          bairro: data.bairro || prev.bairro,
-          cidade: data.localidade || prev.cidade,
-          estado: data.uf || prev.estado,
-        }));
-        setCepFeedback('Endereço preenchido automaticamente pelo CEP.');
-      }
-    } catch {
-      setCepFeedback('Não foi possível consultar o CEP automaticamente. Preencha manualmente.');
-    } finally {
-      setCepLoading(false);
-    }
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -203,9 +148,19 @@ export default function Stage2CreditForm({
     setErrors([]);
     setSuccessMsg(null);
 
-    const validation = validateStage2FinancingPayload(form);
+    const payload = {
+      ...form,
+      rendaMensal: rendaStr,
+    };
+
+    const validation = validateStage2ComplementaryPayload(payload, {
+      requireExtraInfo: mode === 'clinic',
+    });
     if (!validation.ok) {
       setErrors(validation.errors);
+      if (!validateStage2FinancingPayload(payload).ok) {
+        setShowBorrowerReview(true);
+      }
       return;
     }
 
@@ -223,7 +178,7 @@ export default function Stage2CreditForm({
       }
       setSuccessMsg(
         mode === 'admin'
-          ? 'Ficha da Etapa 2 salva com sucesso!'
+          ? 'Ficha cadastral e Etapa 2 salvas com sucesso!'
           : 'Etapa 2 enviada com sucesso! A solicitação retornou para análise da Benavera.'
       );
       await onSubmitted();
@@ -261,13 +216,13 @@ export default function Stage2CreditForm({
               marginBottom: '8px',
             }}
           >
-            ETAPA 2 DE 2 — FICHA COMPLETA DE CRÉDITO
+            ETAPA 2 DE 2 — INFORMAÇÕES COMPLEMENTARES (+ INFOS)
           </span>
           <h2 style={{ margin: 0, fontSize: '19px', fontWeight: 800, color: '#1c1d4c' }}>
-            {mode === 'admin' ? 'Editar / Preencher ficha completa da Etapa 2' : 'Preencha as informações complementares'}
+            {mode === 'admin' ? 'Editar ficha completa e Etapa 2' : 'Preencha as informações adicionais solicitadas'}
           </h2>
           <p style={{ margin: '4px 0 0', fontSize: '13px', color: '#64748b' }}>
-            Campos marcados com <strong style={{ color: '#dc2626' }}>*</strong> são obrigatórios para avançar com a análise de crédito.
+            Informe os dados profissionais, renda mensal, dados bancários (se aplicável) e observações solicitadas pela Benavera.
           </p>
         </div>
         {onCancel && (
@@ -347,493 +302,186 @@ export default function Stage2CreditForm({
         </div>
       )}
 
-      {/* ── SEÇÃO 1: DADOS PESSOAIS ── */}
-      <div style={{ marginBottom: '26px' }}>
-        <h3 style={sectionTitleStyle}>Dados Pessoais</h3>
+      {/* ── DADOS PROFISSIONAIS E RENDA (+ INFOS ETAPA 2) ── */}
+      <div style={{ marginBottom: '24px' }}>
+        <h3 style={sectionTitleStyle}>Dados Profissionais e Renda</h3>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '14px' }}>
           <div>
-            <label style={labelStyle}>CPF/CNPJ *</label>
+            <label style={labelStyle}>Profissão / Ocupação {mode === 'clinic' ? '*' : ''}</label>
             <input
               type="text"
-              required
-              placeholder="000.000.000-00 ou 00.000.000/0000-00"
-              value={form.cpfCnpj}
-              onChange={e => setField('cpfCnpj', formatCpfCnpj(e.target.value))}
+              placeholder="Ex: Engenheiro, Comerciante, Aposentado…"
+              value={form.profissao || ''}
+              onChange={e => setField('profissao', e.target.value)}
               style={inputStyle}
             />
           </div>
 
-          <div style={{ gridColumn: 'span 2' }}>
-            <label style={labelStyle}>Nome *</label>
+          <div>
+            <label style={labelStyle}>Vínculo Profissional {mode === 'clinic' ? '*' : ''}</label>
+            <select
+              value={form.vinculo || ''}
+              onChange={e => setField('vinculo', e.target.value)}
+              style={inputStyle}
+            >
+              <option value="">SELECIONE</option>
+              {VINCULO_OCUPACAO_OPTIONS.map(opt => (
+                <option key={opt} value={opt}>{opt}</option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label style={labelStyle}>Renda Mensal (R$) {mode === 'clinic' ? '*' : ''}</label>
             <input
               type="text"
-              required
-              placeholder="Nome completo do titular"
-              value={form.nome}
-              onChange={e => setField('nome', e.target.value)}
+              placeholder="R$ 0,00"
+              value={rendaStr}
+              onChange={e => {
+                const digits = e.target.value.replace(/\D/g, '');
+                if (!digits) {
+                  setRendaStr('');
+                  setField('rendaMensal', null);
+                  return;
+                }
+                const num = parseInt(digits, 10) / 100;
+                setRendaStr(new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(num));
+                setField('rendaMensal', num);
+              }}
               style={inputStyle}
             />
           </div>
 
           <div>
-            <label style={labelStyle}>Data de Nascimento *</label>
-            <input
-              type="date"
-              required
-              value={form.dataNascimento}
-              onChange={e => setField('dataNascimento', e.target.value)}
-              style={inputStyle}
-            />
-          </div>
-
-          <div>
-            <label style={labelStyle}>Sexo *</label>
-            <select
-              required
-              value={form.sexo}
-              onChange={e => setField('sexo', e.target.value)}
-              style={inputStyle}
-            >
-              <option value="">SELECIONE</option>
-              {SEXO_OPTIONS.map(opt => (
-                <option key={opt} value={opt}>{opt}</option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label style={labelStyle}>Estado Civil</label>
-            <select
-              value={form.estadoCivil}
-              onChange={e => setField('estadoCivil', e.target.value)}
-              style={inputStyle}
-            >
-              <option value="">SELECIONE</option>
-              {ESTADO_CIVIL_OPTIONS.map(opt => (
-                <option key={opt} value={opt}>{opt}</option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label style={labelStyle}>Nacionalidade *</label>
-            <select
-              required
-              value={form.nacionalidade}
-              onChange={e => setField('nacionalidade', e.target.value)}
-              style={inputStyle}
-            >
-              <option value="">SELECIONE</option>
-              {NACIONALIDADE_OPTIONS.map(opt => (
-                <option key={opt} value={opt}>{opt}</option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label style={labelStyle}>Naturalidade *</label>
+            <label style={labelStyle}>Empresa / Fonte Pagadora</label>
             <input
               type="text"
-              required
-              placeholder="Cidade / Estado de nascimento"
-              value={form.naturalidade}
-              onChange={e => setField('naturalidade', e.target.value)}
+              placeholder="Nome da empresa ou órgão pagador"
+              value={form.empresaNome || ''}
+              onChange={e => setField('empresaNome', e.target.value)}
               style={inputStyle}
             />
           </div>
 
           <div>
-            <label style={labelStyle}>Alfabetizado *</label>
-            <select
-              required
-              value={form.alfabetizado}
-              onChange={e => setField('alfabetizado', e.target.value)}
+            <label style={labelStyle}>Tempo na Atividade / Admissão</label>
+            <input
+              type="text"
+              placeholder="Ex: 3 anos ou 04/2022"
+              value={form.tempoAtividade || ''}
+              onChange={e => setField('tempoAtividade', e.target.value)}
               style={inputStyle}
-            >
-              <option value="">SELECIONE</option>
-              {ALFABETIZADO_OPTIONS.map(opt => (
-                <option key={opt} value={opt}>{opt}</option>
-              ))}
-            </select>
+            />
           </div>
 
           <div>
-            <label style={labelStyle}>Telefone</label>
+            <label style={labelStyle}>Telefone Comercial</label>
             <input
               type="tel"
               placeholder="(00) 0000-0000"
-              value={form.telefone}
-              onChange={e => setField('telefone', formatPhoneBR(e.target.value))}
-              style={inputStyle}
-            />
-          </div>
-
-          <div>
-            <label style={labelStyle}>Celular *</label>
-            <input
-              type="tel"
-              required
-              placeholder="(00) 00000-0000"
-              value={form.celular}
-              onChange={e => setField('celular', formatPhoneBR(e.target.value))}
-              style={inputStyle}
-            />
-          </div>
-
-          <div>
-            <label style={labelStyle}>E-mail *</label>
-            <input
-              type="email"
-              required
-              placeholder="email@exemplo.com"
-              value={form.email}
-              onChange={e => setField('email', e.target.value)}
-              style={inputStyle}
-            />
-          </div>
-
-          <div>
-            <label style={labelStyle}>Nome Mãe *</label>
-            <input
-              type="text"
-              required
-              placeholder="Nome completo da mãe"
-              value={form.nomeMae}
-              onChange={e => setField('nomeMae', e.target.value)}
-              style={inputStyle}
-            />
-          </div>
-
-          <div>
-            <label style={labelStyle}>Nome Pai</label>
-            <input
-              type="text"
-              placeholder="Nome completo do pai (opcional)"
-              value={form.nomePai}
-              onChange={e => setField('nomePai', e.target.value)}
+              value={form.telefoneComercial || ''}
+              onChange={e => setField('telefoneComercial', formatPhoneBR(e.target.value))}
               style={inputStyle}
             />
           </div>
         </div>
       </div>
 
-      {/* ── SEÇÃO 2: DOCUMENTO DE IDENTIFICAÇÃO (RG) ── */}
-      <div style={{ marginBottom: '26px' }}>
-        <h3 style={sectionTitleStyle}>Documento de Identificação (RG)</h3>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '14px' }}>
+      {/* ── DADOS BANCÁRIOS E OBSERVAÇÕES COMPLEMENTARES ── */}
+      <div style={{ marginBottom: '24px' }}>
+        <h3 style={sectionTitleStyle}>Dados Bancários e Observações Complementares (opcional)</h3>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '14px', marginBottom: '14px' }}>
           <div>
-            <label style={labelStyle}>Nº do RG *</label>
+            <label style={labelStyle}>Banco</label>
             <input
               type="text"
-              required
-              placeholder="Número do RG"
-              value={form.rgNumero}
-              onChange={e => setField('rgNumero', e.target.value)}
+              placeholder="Ex: Itaú, Bradesco, Nubank…"
+              value={form.bancoNome || ''}
+              onChange={e => setField('bancoNome', e.target.value)}
               style={inputStyle}
             />
           </div>
-
-          <div style={{ gridColumn: 'span 2' }}>
-            <label style={labelStyle}>Órgão Emissor *</label>
+          <div>
+            <label style={labelStyle}>Agência</label>
             <input
               type="text"
-              placeholder="Filtrar órgão (ex: SSP, DETRAN, PC, OAB…)"
-              value={orgaoSearch}
-              onChange={e => setOrgaoSearch(e.target.value)}
-              style={{ ...inputStyle, marginBottom: '6px', padding: '7px 10px', fontSize: '12.5px', background: '#f8fafc' }}
-            />
-            <select
-              required
-              value={form.rgOrgaoEmissor}
-              onChange={e => setField('rgOrgaoEmissor', e.target.value)}
+              placeholder="0001"
+              value={form.bancoAgencia || ''}
+              onChange={e => setField('bancoAgencia', e.target.value)}
               style={inputStyle}
-            >
-              <option value="">SELECIONE</option>
-              {filteredOrgaos.map(opt => (
-                <option key={opt} value={opt}>{opt}</option>
-              ))}
-            </select>
+            />
           </div>
-
           <div>
-            <label style={labelStyle}>Data de Emissão *</label>
+            <label style={labelStyle}>Conta</label>
             <input
-              type="date"
-              required
-              value={form.rgDataEmissao}
-              onChange={e => setField('rgDataEmissao', e.target.value)}
+              type="text"
+              placeholder="00000-0"
+              value={form.bancoConta || ''}
+              onChange={e => setField('bancoConta', e.target.value)}
               style={inputStyle}
             />
           </div>
-
           <div>
-            <label style={labelStyle}>Estado *</label>
-            <select
-              required
-              value={form.rgEstado}
-              onChange={e => setField('rgEstado', e.target.value)}
+            <label style={labelStyle}>Chave PIX</label>
+            <input
+              type="text"
+              placeholder="CPF, celular, e-mail ou aleatória"
+              value={form.chavePix || ''}
+              onChange={e => setField('chavePix', e.target.value)}
               style={inputStyle}
-            >
-              <option value="">SELECIONE</option>
-              {UF_OPTIONS.map(uf => (
-                <option key={uf} value={uf}>{uf}</option>
-              ))}
-            </select>
+            />
           </div>
         </div>
-      </div>
 
-      {/* ── SEÇÃO 3: BENEFÍCIO ── */}
-      <div style={{ marginBottom: '26px' }}>
-        <h3 style={sectionTitleStyle}>Benefício</h3>
-        <div style={{ maxWidth: '340px' }}>
-          <label style={labelStyle}>Nº da Matrícula *</label>
-          <input
-            type="text"
-            required
-            placeholder="Número da matrícula / benefício"
-            value={form.beneficioMatricula}
-            onChange={e => setField('beneficioMatricula', e.target.value)}
-            style={inputStyle}
+        <div>
+          <label style={labelStyle}>Informações adicionais / resposta à Benavera</label>
+          <textarea
+            rows={3}
+            placeholder="Descreva informações complementares solicitadas pela análise de crédito…"
+            value={form.observacoesComplementares || ''}
+            onChange={e => setField('observacoesComplementares', e.target.value)}
+            style={{ ...inputStyle, resize: 'vertical' }}
           />
         </div>
       </div>
 
-      {/* ── SEÇÃO 4: ENDEREÇO RESIDENCIAL ── */}
-      <div style={{ marginBottom: '26px' }}>
-        <h3 style={sectionTitleStyle}>Endereço Residencial</h3>
-        <p style={{ margin: '0 0 14px', fontSize: '12.5px', color: '#475569', background: '#f8fafc', padding: '10px 12px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
-          Caso não saiba o CEP, acesse o site dos correios clicando{' '}
-          <a
-            href={CORREIOS_BUSCA_CEP_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{ color: '#4338ca', fontWeight: 700, textDecoration: 'underline' }}
-          >
-            aqui
-          </a>{' '}
-          e consulte pelo logradouro.
-        </p>
-
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '14px' }}>
+      {/* ── REVISÃO / COMPLEMENTO DA FICHA CADASTRAL (ETAPA 1) ── */}
+      <div style={{ marginBottom: '24px', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px', background: '#f8fafc' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
           <div>
-            <label style={labelStyle}>CEP *</label>
-            <div style={{ display: 'flex', gap: '6px' }}>
-              <input
-                type="text"
-                required
-                placeholder="00000-000"
-                value={form.cep}
-                onChange={e => {
-                  const formatted = formatCep(e.target.value);
-                  setField('cep', formatted);
-                  if (onlyDigits(formatted).length === 8) {
-                    lookupCep(formatted);
-                  }
-                }}
-                style={{ ...inputStyle, flex: 1 }}
-              />
-              <button
-                type="button"
-                onClick={() => lookupCep(form.cep)}
-                disabled={cepLoading || onlyDigits(form.cep).length !== 8}
-                style={{
-                  padding: '0 12px',
-                  background: '#eef2ff',
-                  color: '#4338ca',
-                  border: '1px solid #c7d2fe',
-                  borderRadius: '8px',
-                  fontSize: '12px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  fontFamily: 'inherit',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {cepLoading ? '…' : 'Buscar'}
-              </button>
-            </div>
-            {cepFeedback && (
-              <p style={{ margin: '4px 0 0', fontSize: '11.5px', color: '#64748b' }}>{cepFeedback}</p>
-            )}
+            <p style={{ margin: 0, fontSize: '13px', fontWeight: 800, color: '#1c1d4c' }}>
+              Ficha Cadastral (Dados Pessoais, RG, Benefício, Endereço e Referências)
+            </p>
+            <p style={{ margin: '2px 0 0', fontSize: '12px', color: stage1AlreadyComplete ? '#059669' : '#b45309', fontWeight: 600 }}>
+              {stage1AlreadyComplete
+                ? '✓ Todos os campos obrigatórios da Etapa 1 já estão preenchidos (clique para revisar ou corrigir).'
+                : '⚠ Complete os campos obrigatórios pendentes da ficha cadastral abaixo.'}
+            </p>
           </div>
-
-          <div style={{ gridColumn: 'span 2' }}>
-            <label style={labelStyle}>Logradouro *</label>
-            <input
-              type="text"
-              required
-              placeholder="Rua, Avenida, Travessa…"
-              value={form.logradouro}
-              onChange={e => setField('logradouro', e.target.value)}
-              style={inputStyle}
-            />
-          </div>
-
-          <div>
-            <label style={labelStyle}>Número *</label>
-            <input
-              type="text"
-              required
-              placeholder="Nº ou S/N"
-              value={form.numero}
-              onChange={e => setField('numero', e.target.value)}
-              style={inputStyle}
-            />
-          </div>
-
-          <div>
-            <label style={labelStyle}>Bairro *</label>
-            <input
-              type="text"
-              required
-              placeholder="Bairro"
-              value={form.bairro}
-              onChange={e => setField('bairro', e.target.value)}
-              style={inputStyle}
-            />
-          </div>
-
-          <div>
-            <label style={labelStyle}>Complemento</label>
-            <input
-              type="text"
-              placeholder="Apto, Bloco, Casa (opcional)"
-              value={form.complemento}
-              onChange={e => setField('complemento', e.target.value)}
-              style={inputStyle}
-            />
-          </div>
-
-          <div>
-            <label style={labelStyle}>Cidade *</label>
-            <input
-              type="text"
-              required
-              placeholder="Cidade"
-              value={form.cidade}
-              onChange={e => setField('cidade', e.target.value)}
-              style={inputStyle}
-            />
-          </div>
-
-          <div>
-            <label style={labelStyle}>Estado *</label>
-            <select
-              required
-              value={form.estado}
-              onChange={e => setField('estado', e.target.value)}
-              style={inputStyle}
-            >
-              <option value="">SELECIONE</option>
-              {UF_OPTIONS.map(uf => (
-                <option key={uf} value={uf}>{uf}</option>
-              ))}
-            </select>
-          </div>
-        </div>
-      </div>
-
-      {/* ── SEÇÃO 5: REFERÊNCIAS ── */}
-      <div style={{ marginBottom: '26px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', borderBottom: '1px solid #e2e8f0', paddingBottom: '8px' }}>
-          <h3 style={{ margin: 0, fontSize: '13px', fontWeight: 800, color: '#1c1d4c', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-            Referências ({form.referencias.length})
-          </h3>
           <button
             type="button"
-            onClick={addReference}
+            onClick={() => setShowBorrowerReview(v => !v)}
             style={{
               padding: '7px 12px',
-              background: '#eef2ff',
+              background: '#fff',
               color: '#4338ca',
               border: '1px solid #c7d2fe',
               borderRadius: '8px',
-              fontSize: '12.5px',
+              fontSize: '12px',
               fontWeight: 700,
               cursor: 'pointer',
               fontFamily: 'inherit',
             }}
           >
-            + Adicionar Mais Referências
+            {showBorrowerReview ? 'Ocultar ficha cadastral' : 'Revisar / editar ficha'}
           </button>
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          {form.referencias.map((refItem, idx) => (
-            <div
-              key={idx}
-              style={{
-                background: '#f8fafc',
-                border: '1px solid #e2e8f0',
-                borderRadius: '10px',
-                padding: '14px',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-                <span style={{ fontSize: '12px', fontWeight: 700, color: '#475569' }}>
-                  Referência #{idx + 1}
-                </span>
-                {form.referencias.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => removeReference(idx)}
-                    style={{
-                      background: 'none',
-                      border: 'none',
-                      color: '#dc2626',
-                      fontSize: '12px',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      fontFamily: 'inherit',
-                    }}
-                  >
-                    Remover
-                  </button>
-                )}
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '12px' }}>
-                <div>
-                  <label style={labelStyle}>Nome *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Nome da referência"
-                    value={refItem.nome}
-                    onChange={e => updateReference(idx, 'nome', e.target.value)}
-                    style={inputStyle}
-                  />
-                </div>
-                <div>
-                  <label style={labelStyle}>Telefone *</label>
-                  <input
-                    type="tel"
-                    required
-                    placeholder="(00) 00000-0000"
-                    value={refItem.telefone}
-                    onChange={e => updateReference(idx, 'telefone', e.target.value)}
-                    style={inputStyle}
-                  />
-                </div>
-                <div>
-                  <label style={labelStyle}>Tipo de Referência *</label>
-                  <select
-                    required
-                    value={refItem.tipo}
-                    onChange={e => updateReference(idx, 'tipo', e.target.value)}
-                    style={inputStyle}
-                  >
-                    <option value="">SELECIONE</option>
-                    {TIPO_REFERENCIA_OPTIONS.map(t => (
-                      <option key={t} value={t}>{t}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
+        {showBorrowerReview && (
+          <div style={{ marginTop: '18px', background: '#fff', borderRadius: '10px', padding: '18px', border: '1px solid #e2e8f0' }}>
+            <BorrowerFieldsSection form={form} onChange={setForm} />
+          </div>
+        )}
       </div>
 
       {/* Botão de envio */}
@@ -857,8 +505,8 @@ export default function Stage2CreditForm({
           {submitting
             ? 'Salvando e enviando…'
             : mode === 'admin'
-              ? 'Salvar ficha da Etapa 2'
-              : 'Enviar Etapa 2 para análise da Benavera →'}
+              ? 'Salvar ficha completa'
+              : 'Enviar Etapa 2 (+ infos) para análise da Benavera →'}
         </button>
 
         {onCancel && (

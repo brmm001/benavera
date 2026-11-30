@@ -204,8 +204,8 @@ export default function FinanciamentoDetailPage() {
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
           <div style={{ width: '28px', height: '28px', borderRadius: '50%', background: '#059669', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '13px', fontWeight: 800, flexShrink: 0 }}>✓</div>
           <div>
-            <div style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a' }}>Etapa 1 — Solicitação inicial</div>
-            <div style={{ fontSize: '11.5px', color: '#059669', fontWeight: 600 }}>Concluída</div>
+            <div style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a' }}>Etapa 1 — Ficha completa</div>
+            <div style={{ fontSize: '11.5px', color: '#059669', fontWeight: 600 }}>Enviada</div>
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -218,7 +218,7 @@ export default function FinanciamentoDetailPage() {
             {stage2Status === 'SUBMITTED' || stage2Status === 'APPROVED' ? '✓' : '2'}
           </div>
           <div>
-            <div style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a' }}>Etapa 2 — Dados completos</div>
+            <div style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a' }}>Etapa 2 — + Informações</div>
             <div style={{ fontSize: '11.5px', fontWeight: 600, color: stage2Status === 'PENDING' ? '#4338ca' : stage2Status === 'SUBMITTED' || stage2Status === 'APPROVED' ? '#059669' : '#64748b' }}>
               {stage2Status === 'PENDING'
                 ? 'Liberada — preencher abaixo'
@@ -263,8 +263,8 @@ export default function FinanciamentoDetailPage() {
           background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '12px',
           padding: '14px 18px', marginBottom: '20px', fontSize: '13.5px', color: '#334155',
         }}>
-          <strong>Etapa 1 em análise:</strong> assim que a Benavera liberar a Etapa 1, o formulário da{' '}
-          <strong>Etapa 2</strong> (dados pessoais completos, RG, benefício, endereço e referências) aparecerá automaticamente aqui para preenchimento.
+          <strong>Etapa 1 em análise:</strong> assim que a Benavera liberar a Etapa 1 e solicitar informações complementares, o formulário da{' '}
+          <strong>Etapa 2 (+ infos)</strong> aparecerá automaticamente aqui para preenchimento.
         </div>
       )}
 

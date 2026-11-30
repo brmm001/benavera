@@ -548,7 +548,7 @@ export default function AdminSolicitacaoDetailPage() {
                 {stage2Status === 'NOT_REQUESTED' && (
                   <>
                     <p style={{ margin: '0 0 10px', fontSize: '12px', color: '#4338ca', lineHeight: 1.45 }}>
-                      Libere a Etapa 1 para desbloquear na clínica o formulário completo da Etapa 2 (dados pessoais, RG, benefício, endereço e referências).
+                      Libere a Etapa 1 para pedir à clínica a Etapa 2 com informações complementares (renda mensal, profissão, vínculo, dados bancários e observações).
                     </p>
                     <button
                       onClick={() => action('request_stage2', { note: stage2Instruction || note })}
