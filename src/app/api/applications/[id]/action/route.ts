@@ -8,6 +8,7 @@ import {
   approveCreditDirectly,
   declineCreditDirectly,
   reopenApplicationForReview,
+  requestFinancingStage2,
   submitToPartner,
   recordPartnerResponse,
   createProposal,
@@ -93,6 +94,16 @@ export async function POST(
         }
         const { note } = body as { note?: string };
         const result = await reopenApplicationForReview(id, session, note);
+        return NextResponse.json(result, { status: result.success ? 200 : 400 });
+      }
+
+      // ── Liberar Etapa 1 e solicitar Etapa 2 (+ informações) ───────────────
+      case 'request_stage2': {
+        if (!hasPermission(session.role, 'APPROVE_REJECT_INTERNAL')) {
+          return NextResponse.json({ error: 'Sem permissão.' }, { status: 403 });
+        }
+        const { note } = body as { note?: string };
+        const result = await requestFinancingStage2(id, session, note);
         return NextResponse.json(result, { status: result.success ? 200 : 400 });
       }
 

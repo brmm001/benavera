@@ -2,6 +2,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession, isBenaveraStaff } from '@/lib/auth';
 import { sql } from '@/lib/benavera-db';
+import { maskCpfCnpj } from '@/lib/financing-fields';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -24,7 +25,15 @@ export async function GET(
       ? await sql`
           SELECT a.*,
             p.nome as patient_nome, p.cpf as patient_cpf, p.data_nascimento as patient_nasc,
+            p.sexo as patient_sexo, p.estado_civil as patient_estado_civil,
+            p.nacionalidade as patient_nacionalidade, p.naturalidade as patient_naturalidade,
+            p.alfabetizado as patient_alfabetizado, p.telefone as patient_telefone,
             p.celular as patient_celular, p.email as patient_email,
+            p.nome_mae as patient_nome_mae, p.nome_pai as patient_nome_pai,
+            p.rg_numero as patient_rg_numero, p.rg_orgao_emissor as patient_rg_orgao_emissor,
+            p.rg_data_emissao as patient_rg_data_emissao, p.rg_estado as patient_rg_estado,
+            p.beneficio_matricula as patient_beneficio_matricula,
+            p.referencias as patient_referencias,
             p.cep as patient_cep, p.logradouro as patient_logradouro, p.numero as patient_numero,
             p.complemento as patient_complemento, p.bairro as patient_bairro,
             p.cidade as patient_cidade, p.estado as patient_estado,
@@ -44,7 +53,15 @@ export async function GET(
       : await sql`
           SELECT a.*,
             p.nome as patient_nome, p.cpf as patient_cpf, p.data_nascimento as patient_nasc,
+            p.sexo as patient_sexo, p.estado_civil as patient_estado_civil,
+            p.nacionalidade as patient_nacionalidade, p.naturalidade as patient_naturalidade,
+            p.alfabetizado as patient_alfabetizado, p.telefone as patient_telefone,
             p.celular as patient_celular, p.email as patient_email,
+            p.nome_mae as patient_nome_mae, p.nome_pai as patient_nome_pai,
+            p.rg_numero as patient_rg_numero, p.rg_orgao_emissor as patient_rg_orgao_emissor,
+            p.rg_data_emissao as patient_rg_data_emissao, p.rg_estado as patient_rg_estado,
+            p.beneficio_matricula as patient_beneficio_matricula,
+            p.referencias as patient_referencias,
             p.cep as patient_cep, p.logradouro as patient_logradouro, p.numero as patient_numero,
             p.complemento as patient_complemento, p.bairro as patient_bairro,
             p.cidade as patient_cidade, p.estado as patient_estado,
@@ -109,10 +126,19 @@ export async function GET(
       `,
     ]);
 
-    // Mascarar CPF para clínica
+    // Mascarar CPF/CNPJ para visualização padrão da clínica, preservando valor editável quando Etapa 2 está aberta
     if (!staff && app.patient_cpf) {
-      const cpf = String(app.patient_cpf);
-      app.patient_cpf = cpf.replace(/(\d{3})\.\d{3}\.\d{3}-(\d{2})/, '$1.***.***-$2');
+      const rawDoc = String(app.patient_cpf);
+      if (String(app.stage2_status || '') === 'PENDING') {
+        app.patient_cpf_editable = rawDoc;
+      }
+      app.patient_cpf = maskCpfCnpj(rawDoc);
+    }
+    if (!staff && app.stage2_data && typeof app.stage2_data === 'object' && String(app.stage2_status || '') !== 'PENDING') {
+      const s2 = app.stage2_data as Record<string, unknown>;
+      if (s2.cpfCnpj) {
+        app.stage2_data = { ...s2, cpfCnpj: maskCpfCnpj(s2.cpfCnpj) };
+      }
     }
 
     return NextResponse.json(

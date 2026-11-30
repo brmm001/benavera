@@ -302,6 +302,13 @@ export interface Application {
   contract_url: string | null;
   contract_status: string | null;
   contract_signed_at: string | null;
+  credit_stage?: number;
+  stage2_status?: 'NOT_REQUESTED' | 'PENDING' | 'SUBMITTED' | 'APPROVED';
+  stage2_requested_at?: string | null;
+  stage2_requested_by?: string | null;
+  stage2_submitted_at?: string | null;
+  stage2_note?: string | null;
+  stage2_data?: Record<string, unknown> | null;
   created_at: string;
   submitted_at: string | null;
   pre_analysis_started_at: string | null;

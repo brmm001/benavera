@@ -3,10 +3,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getSession, isBenaveraStaff } from '@/lib/auth';
 import { sql } from '@/lib/benavera-db';
 import { createApplication, NewApplicationsBlockedError } from '@/lib/application-service';
+import { maskCpfCnpj } from '@/lib/financing-fields';
 
 function maskCpfIfNeeded(cpf: unknown): string {
-  const s = String(cpf || '');
-  return s.replace(/(\d{3})\.?(\d{3})\.?(\d{3})-?(\d{2})/, '$1.***.***-$4');
+  return maskCpfCnpj(cpf);
 }
 
 export async function GET(request: NextRequest) {
@@ -15,6 +15,7 @@ export async function GET(request: NextRequest) {
 
   const { searchParams } = new URL(request.url);
   const status = searchParams.get('status') || null;
+  const stage2Status = searchParams.get('stage2Status') || null;
   const searchRaw = (searchParams.get('search') || '').trim();
   const searchWild = searchRaw ? `%${searchRaw}%` : null;
   const limit = Math.min(200, Math.max(1, parseInt(searchParams.get('limit') || '50', 10) || 50));
@@ -54,6 +55,7 @@ export async function GET(request: NextRequest) {
       LEFT JOIN users analyst ON analyst.id = a.assigned_analyst_id
       WHERE (${effectiveClinicId}::uuid IS NULL OR a.clinic_id = ${effectiveClinicId}::uuid)
         AND (${status}::text IS NULL OR a.status::text = ${status})
+        AND (${stage2Status}::text IS NULL OR a.stage2_status = ${stage2Status})
         AND (
           ${searchWild}::text IS NULL
           OR p.nome ILIKE ${searchWild}

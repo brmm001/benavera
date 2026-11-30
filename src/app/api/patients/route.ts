@@ -2,6 +2,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth';
 import { sql } from '@/lib/benavera-db';
+import { formatCpfCnpj, isValidCpfCnpjLength, maskCpfCnpj } from '@/lib/financing-fields';
 
 export async function GET(request: NextRequest) {
   const session = await getSession();
@@ -40,10 +41,10 @@ export async function GET(request: NextRequest) {
       `;
     }
 
-    // Mascarar CPF
+    // Mascarar CPF/CNPJ
     const patients = rows.map(p => ({
       ...p,
-      cpf_masked: String(p.cpf || '').replace(/(\d{3})\.\d{3}\.\d{3}-(\d{2})/, '$1.***.***-$2'),
+      cpf_masked: maskCpfCnpj(p.cpf),
     }));
 
     return NextResponse.json({ patients });
@@ -70,12 +71,17 @@ export async function POST(request: NextRequest) {
     const { nome, cpf, dataNascimento, celular, email } = body;
 
     if (!nome || !cpf) {
-      return NextResponse.json({ error: 'Nome e CPF são obrigatórios.' }, { status: 400 });
+      return NextResponse.json({ error: 'Nome e CPF/CNPJ são obrigatórios.' }, { status: 400 });
+    }
+
+    const formattedDoc = formatCpfCnpj(String(cpf));
+    if (!isValidCpfCnpjLength(formattedDoc)) {
+      return NextResponse.json({ error: 'Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.' }, { status: 400 });
     }
 
     // Verificar se paciente já existe nesta clínica
     const existing = await sql`
-      SELECT id FROM patients WHERE clinic_id = ${clinicId} AND cpf = ${cpf}
+      SELECT id FROM patients WHERE clinic_id = ${clinicId} AND cpf = ${formattedDoc}
     `;
 
     if (existing[0]) {
@@ -84,7 +90,7 @@ export async function POST(request: NextRequest) {
 
     const rows = await sql`
       INSERT INTO patients (clinic_id, nome, cpf, data_nascimento, celular, email)
-      VALUES (${clinicId}, ${nome}, ${cpf}, ${dataNascimento || null}, ${celular || null}, ${email || null})
+      VALUES (${clinicId}, ${String(nome).trim()}, ${formattedDoc}, ${dataNascimento || null}, ${celular || null}, ${email || null})
       RETURNING id
     `;
 

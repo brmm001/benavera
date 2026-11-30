@@ -3,6 +3,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
+import { getStageBadgeInfo } from '@/lib/financing-fields';
 
 const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string }> = {
   DRAFT: { label: 'Rascunho', color: '#64748b', bg: '#f1f5f9' },
@@ -33,6 +34,7 @@ const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string }
 
 const FILTER_TABS = [
   { value: '', label: 'Todas' },
+  { value: 'STAGE2_PENDING', label: 'Etapa 2 pendente' },
   { value: 'PRE_ANALYSIS', label: 'Pré-análise' },
   { value: 'INTERNAL_REVIEW', label: 'Em análise' },
   { value: 'OFFERS_AVAILABLE', label: 'Proposta disp.' },
@@ -52,6 +54,8 @@ interface Application {
   categoria: string;
   valor_financiado: number;
   status: string;
+  credit_stage?: number;
+  stage2_status?: string;
   created_at: string;
   creator_name: string;
 }
@@ -76,7 +80,11 @@ export default function FinanciamentosPage() {
   const fetchApps = useCallback(async () => {
     setLoading(true);
     const params = new URLSearchParams();
-    if (activeFilter) params.set('status', activeFilter);
+    if (activeFilter === 'STAGE2_PENDING') {
+      params.set('stage2Status', 'PENDING');
+    } else if (activeFilter) {
+      params.set('status', activeFilter);
+    }
     if (search) params.set('search', search);
     const res = await fetch(`/api/applications?${params}`);
     const data = await res.json();
@@ -211,12 +219,24 @@ export default function FinanciamentosPage() {
                       <td style={{ padding: '14px 16px', fontSize: '13px', color: '#64748b' }}>{formatDate(app.created_at)}</td>
                       <td style={{ padding: '14px 16px', fontSize: '13px', color: '#64748b' }}>{app.creator_name}</td>
                       <td style={{ padding: '14px 16px' }}>
-                        <span style={{ display: 'inline-block', padding: '4px 10px', borderRadius: '20px', fontSize: '12px', fontWeight: '600', color: st.color, background: st.bg }}>
-                          {st.label}
-                        </span>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
+                          <span style={{ display: 'inline-block', padding: '4px 10px', borderRadius: '20px', fontSize: '12px', fontWeight: '600', color: st.color, background: st.bg }}>
+                            {st.label}
+                          </span>
+                          {(() => {
+                            const sb = getStageBadgeInfo(app.credit_stage, app.stage2_status);
+                            return (
+                              <span style={{ display: 'inline-block', padding: '2px 8px', borderRadius: '14px', fontSize: '11px', fontWeight: '700', color: sb.color, background: sb.bg, border: `1px solid ${sb.border}` }}>
+                                {sb.shortLabel}
+                              </span>
+                            );
+                          })()}
+                        </div>
                       </td>
                       <td style={{ padding: '14px 16px' }}>
-                        <span style={{ fontSize: '13px', color: '#6370f1', fontWeight: '600' }}>Ver →</span>
+                        <span style={{ fontSize: '13px', color: app.stage2_status === 'PENDING' ? '#b45309' : '#6370f1', fontWeight: '700' }}>
+                          {app.stage2_status === 'PENDING' ? 'Preencher Etapa 2 →' : 'Ver →'}
+                        </span>
                       </td>
                     </tr>
                   );

@@ -4,6 +4,9 @@
 import { useState, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import KonsigaOperationalPanel from '@/components/partners/KonsigaOperationalPanel';
+import Stage2CreditForm from '@/components/financiamentos/Stage2CreditForm';
+import Stage2SummaryCard from '@/components/financiamentos/Stage2SummaryCard';
+import { getStageBadgeInfo } from '@/lib/financing-fields';
 
 const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string }> = {
   SUBMITTED: { label: 'Enviada', color: '#7c3aed', bg: '#f5f3ff' },
@@ -60,6 +63,8 @@ export default function AdminSolicitacaoDetailPage() {
   const [generatedLink, setGeneratedLink] = useState('');
   const [hubQuoting, setHubQuoting] = useState(false);
   const [hubSummary, setHubSummary] = useState<Array<{ partner: string; status: string; ms: number; offers: number; motivo?: string }> | null>(null);
+  const [showAdminStage2Editor, setShowAdminStage2Editor] = useState(false);
+  const [stage2Instruction, setStage2Instruction] = useState('');
 
   useEffect(() => {
     loadData();
@@ -107,6 +112,7 @@ export default function AdminSolicitacaoDetailPage() {
           approve_credit: 'Crédito aprovado com sucesso!',
           decline_credit: 'Crédito recusado com sucesso.',
           reopen_review: 'Solicitação reaberta para nova análise.',
+          request_stage2: 'Etapa 1 liberada! Etapa 2 (+ informações) solicitada à clínica.',
           set_internal_decision: payload.decision === 'REJECTED'
             ? 'Solicitação recusada e atualizada para Recusado.'
             : 'Decisão interna registrada com sucesso!',
@@ -115,6 +121,7 @@ export default function AdminSolicitacaoDetailPage() {
           setActionFeedback({ kind: 'ok', text: successLabels[actionName] });
         }
         setNote('');
+        setStage2Instruction('');
         setDeclineReason('');
         await loadData();
       }
@@ -156,6 +163,8 @@ export default function AdminSolicitacaoDetailPage() {
   const events = data.events || [];
   const attempts = data.attempts || [];
   const st = STATUS_CONFIG[app.status] || { label: app.status, color: '#64748b', bg: '#f1f5f9' };
+  const stageBadge = getStageBadgeInfo(app.credit_stage, app.stage2_status);
+  const stage2Status = String(app.stage2_status || 'NOT_REQUESTED');
   const elapsed = Math.floor((Date.now() - new Date(app.created_at).getTime()) / 60000);
 
   const isFinalPaid = ['PAYOUT_COMPLETED', 'TREATMENT_RELEASED'].includes(app.status);
@@ -193,12 +202,15 @@ export default function AdminSolicitacaoDetailPage() {
       {/* Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '32px' }}>
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '8px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '8px', flexWrap: 'wrap' }}>
             <h1 style={{ margin: 0, fontSize: '24px', fontWeight: '800', color: '#1c1d4c', fontFamily: 'monospace' }}>
               {app.protocol}
             </h1>
             <span style={{ padding: '4px 12px', borderRadius: '20px', fontSize: '13px', fontWeight: '600', color: st.color, background: st.bg }}>
               {st.label}
+            </span>
+            <span style={{ padding: '4px 12px', borderRadius: '20px', fontSize: '12px', fontWeight: '700', color: stageBadge.color, background: stageBadge.bg, border: `1px solid ${stageBadge.border}` }}>
+              {stageBadge.label}
             </span>
             {elapsed > 15 && isActive && (
               <span style={{ padding: '4px 10px', borderRadius: '20px', fontSize: '12px', fontWeight: '700', color: '#dc2626', background: '#fef2f2', border: '1px solid #fca5a5' }}>
@@ -241,13 +253,33 @@ export default function AdminSolicitacaoDetailPage() {
             </div>
           </div>
 
+          {/* Editor ou Ficha Completa da Etapa 2 */}
+          {showAdminStage2Editor ? (
+            <Stage2CreditForm
+              applicationId={String(id)}
+              initialApp={app}
+              stage2Note={app.stage2_note}
+              mode="admin"
+              onCancel={() => setShowAdminStage2Editor(false)}
+              onSubmitted={async () => {
+                setShowAdminStage2Editor(false);
+                await loadData();
+              }}
+            />
+          ) : (
+            <Stage2SummaryCard
+              app={app}
+              onEdit={!isFinalPaid ? () => setShowAdminStage2Editor(true) : undefined}
+            />
+          )}
+
           {/* Dados do paciente e clínica digitados */}
           <div style={{ background: 'white', borderRadius: '14px', padding: '24px', border: '1px solid #f1f5f9', marginBottom: '20px' }}>
             <h2 style={{ margin: '0 0 18px', fontSize: '15px', fontWeight: '700', color: '#1c1d4c' }}>Dados do paciente (digitados pela clínica)</h2>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '16px' }}>
               {[
                 ['Nome completo', app.patient_nome],
-                ['CPF', app.patient_cpf],
+                ['CPF/CNPJ', app.patient_cpf],
                 ['Data de nasc.', app.patient_nasc ? new Date(app.patient_nasc).toLocaleDateString('pt-BR', { timeZone: 'UTC' }) : '—'],
                 ['Celular / WhatsApp', app.patient_celular],
                 ['E-mail', app.patient_email],
@@ -490,6 +522,83 @@ export default function AdminSolicitacaoDetailPage() {
                 border: `1px solid ${actionFeedback.kind === 'ok' ? '#a7f3d0' : '#fecaca'}`,
               }}>
                 {actionFeedback.text}
+              </div>
+            )}
+
+            {/* Financiamento em 2 Etapas */}
+            {!isFinalPaid && (
+              <div style={{ marginBottom: '16px', padding: '16px', background: '#eef2ff', borderRadius: '10px', border: '1px solid #c7d2fe' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '6px' }}>
+                  <p style={{ margin: 0, fontSize: '13px', fontWeight: '800', color: '#1e1b4b' }}>
+                    Financiamento em 2 Etapas
+                  </p>
+                  <span style={{ fontSize: '11px', fontWeight: '700', padding: '2px 8px', borderRadius: '12px', color: stageBadge.color, background: stageBadge.bg, border: `1px solid ${stageBadge.border}` }}>
+                    {stageBadge.shortLabel}
+                  </span>
+                </div>
+
+                <input
+                  type="text"
+                  value={stage2Instruction}
+                  onChange={e => setStage2Instruction(e.target.value)}
+                  placeholder="Instrução p/ clínica na Etapa 2 (opcional)…"
+                  style={{ width: '100%', padding: '7px 9px', border: '1px solid #c7d2fe', borderRadius: '6px', fontSize: '12px', boxSizing: 'border-box', fontFamily: 'inherit', marginBottom: '8px', background: '#fff' }}
+                />
+
+                {stage2Status === 'NOT_REQUESTED' && (
+                  <>
+                    <p style={{ margin: '0 0 10px', fontSize: '12px', color: '#4338ca', lineHeight: 1.45 }}>
+                      Libere a Etapa 1 para desbloquear na clínica o formulário completo da Etapa 2 (dados pessoais, RG, benefício, endereço e referências).
+                    </p>
+                    <button
+                      onClick={() => action('request_stage2', { note: stage2Instruction || note })}
+                      disabled={actionLoading}
+                      style={{ width: '100%', padding: '10px', background: '#4338ca', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: '700', fontFamily: 'inherit', marginBottom: '6px' }}
+                    >
+                      📋 Liberar Etapa 1 e pedir Etapa 2 (+ infos)
+                    </button>
+                  </>
+                )}
+
+                {stage2Status === 'PENDING' && (
+                  <>
+                    <p style={{ margin: '0 0 10px', fontSize: '12px', color: '#92400e', background: '#fffbeb', padding: '8px 10px', borderRadius: '8px', border: '1px solid #fcd34d', lineHeight: 1.45 }}>
+                      <strong>Aguardando clínica:</strong> a Etapa 2 está liberada no painel da clínica.
+                      {app.stage2_requested_at ? ` Solicitada em ${formatDateTime(app.stage2_requested_at)}.` : ''}
+                    </p>
+                    <button
+                      onClick={() => action('request_stage2', { note: stage2Instruction || note })}
+                      disabled={actionLoading}
+                      style={{ width: '100%', padding: '8px 10px', background: '#fff', color: '#4338ca', border: '1px solid #a5b4fc', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: '700', fontFamily: 'inherit', marginBottom: '6px' }}
+                    >
+                      ↻ Reenviar aviso / atualizar instrução
+                    </button>
+                  </>
+                )}
+
+                {(stage2Status === 'SUBMITTED' || stage2Status === 'APPROVED') && (
+                  <>
+                    <p style={{ margin: '0 0 10px', fontSize: '12px', color: '#065f46', background: '#ecfdf5', padding: '8px 10px', borderRadius: '8px', border: '1px solid #a7f3d0', lineHeight: 1.45 }}>
+                      ✓ Ficha completa da Etapa 2 recebida
+                      {app.stage2_submitted_at ? ` em ${formatDateTime(app.stage2_submitted_at)}` : ''}.
+                    </p>
+                    <button
+                      onClick={() => action('request_stage2', { note: stage2Instruction || note })}
+                      disabled={actionLoading}
+                      style={{ width: '100%', padding: '8px 10px', background: '#fff', color: '#b45309', border: '1px solid #fcd34d', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: '700', fontFamily: 'inherit', marginBottom: '6px' }}
+                    >
+                      ↺ Pedir correção da Etapa 2 à clínica
+                    </button>
+                  </>
+                )}
+
+                <button
+                  onClick={() => setShowAdminStage2Editor(v => !v)}
+                  disabled={actionLoading}
+                  style={{ width: '100%', padding: '8px 10px', background: 'transparent', color: '#3730a3', border: '1px dashed #818cf8', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: '700', fontFamily: 'inherit' }}
+                >
+                  {showAdminStage2Editor ? 'Fechar formulário Etapa 2' : '✎ Preencher / editar Etapa 2 (Admin)'}
+                </button>
               </div>
             )}
 

@@ -4,6 +4,7 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
+import { formatCpfCnpj, formatPhoneBR, isValidCpfCnpjLength } from '@/lib/financing-fields';
 
 type Step = 'patient' | 'treatment' | 'processing' | 'result';
 type PatientMode = 'search' | 'new';
@@ -174,16 +175,8 @@ export default function NovoFinanciamentoPage() {
     }
   }
 
-  function formatCPF(value: string): string {
-    const digits = value.replace(/\D/g, '').slice(0, 11);
-    if (digits.length <= 3) return digits;
-    if (digits.length <= 6) return `${digits.slice(0,3)}.${digits.slice(3)}`;
-    if (digits.length <= 9) return `${digits.slice(0,3)}.${digits.slice(3,6)}.${digits.slice(6)}`;
-    return `${digits.slice(0,3)}.${digits.slice(3,6)}.${digits.slice(6,9)}-${digits.slice(9)}`;
-  }
-
   const canProceedToTreatment = selectedPatient ||
-    (newPatient.cpf.length === 14 && newPatient.nome.trim().length > 2);
+    (isValidCpfCnpjLength(newPatient.cpf) && newPatient.nome.trim().length > 2);
 
   const canSubmit = canProceedToTreatment &&
     valorTratamentoNum > 0 && valorFinanciado > 0 && consentAccepted;
@@ -212,8 +205,8 @@ export default function NovoFinanciamentoPage() {
         </div>
 
         {/* Progress indicator */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          {['1. Pré-análise', '2. Análise', '3. Proposta'].map((s, i) => (
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          {['1. Etapa 1 (Solicitação)', '2. Etapa 2 (+ Informações)', '3. Proposta'].map((s, i) => (
             <div key={s} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <span style={{
                 fontSize: '13px', fontWeight: '600',
@@ -232,9 +225,17 @@ export default function NovoFinanciamentoPage() {
         {step === 'patient' && (
           <div>
             <h2 style={{ margin: '0 0 8px', fontSize: '26px', fontWeight: '800', color: '#1c1d4c' }}>
-              Vamos verificar as opções para este paciente
+              Etapa 1 — Solicitação inicial de financiamento
             </h2>
-            <p style={{ margin: '0 0 40px', color: '#64748b' }}>Leva poucos minutos.</p>
+            <p style={{ margin: '0 0 20px', color: '#64748b' }}>Leva poucos minutos.</p>
+
+            <div style={{
+              background: '#eef2ff', border: '1px solid #c7d2fe', borderRadius: '12px',
+              padding: '12px 16px', marginBottom: '28px', fontSize: '13px', color: '#3730a3', lineHeight: 1.5,
+            }}>
+              <strong>Fluxo em 2 etapas:</strong> primeiro você envia os dados iniciais do paciente e do tratamento.
+              Assim que a Benavera liberar a Etapa 1, o formulário completo da <strong>Etapa 2</strong> (dados pessoais, RG, benefício, endereço e referências) será liberado no acompanhamento desta solicitação.
+            </div>
 
             {/* Responsável financeiro */}
             <div style={{ marginBottom: '32px' }}>
@@ -324,12 +325,12 @@ export default function NovoFinanciamentoPage() {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
                   <div style={{ display: 'flex', gap: '12px' }}>
                     <div style={{ flex: 1 }}>
-                      <label style={{ display: 'block', fontSize: '13px', fontWeight: '600', color: '#334155', marginBottom: '6px' }}>CPF *</label>
+                      <label style={{ display: 'block', fontSize: '13px', fontWeight: '600', color: '#334155', marginBottom: '6px' }}>CPF/CNPJ *</label>
                       <input
                         type="text"
-                        placeholder="000.000.000-00"
+                        placeholder="000.000.000-00 ou CNPJ"
                         value={newPatient.cpf}
-                        onChange={e => setNewPatient(p => ({ ...p, cpf: formatCPF(e.target.value) }))}
+                        onChange={e => setNewPatient(p => ({ ...p, cpf: formatCpfCnpj(e.target.value) }))}
                         style={{ width: '100%', padding: '12px 16px', border: '1.5px solid #e2e8f0', borderRadius: '10px', fontSize: '15px', outline: 'none', boxSizing: 'border-box', fontFamily: 'inherit' }}
                       />
                     </div>
@@ -360,7 +361,7 @@ export default function NovoFinanciamentoPage() {
                         type="tel"
                         placeholder="(00) 00000-0000"
                         value={newPatient.celular}
-                        onChange={e => setNewPatient(p => ({ ...p, celular: e.target.value }))}
+                        onChange={e => setNewPatient(p => ({ ...p, celular: formatPhoneBR(e.target.value) }))}
                         style={{ width: '100%', padding: '12px 16px', border: '1.5px solid #e2e8f0', borderRadius: '10px', fontSize: '15px', outline: 'none', boxSizing: 'border-box', fontFamily: 'inherit' }}
                       />
                     </div>
@@ -619,22 +620,23 @@ export default function NovoFinanciamentoPage() {
                   <span style={{ fontSize: '32px', color: 'white' }}>✓</span>
                 </div>
                 <h2 style={{ margin: '0 0 8px', fontSize: '22px', fontWeight: '800', color: '#1c1d4c' }}>
-                  Solicitação criada com sucesso!
+                  Etapa 1 enviada com sucesso!
                 </h2>
                 <p style={{ color: '#64748b', marginBottom: '8px' }}>
-                  Encontramos opções para continuar.
+                  Solicitação registrada para análise inicial da Benavera.
                 </p>
                 <div style={{
                   display: 'inline-block', background: '#f0f4ff', borderRadius: '8px',
-                  padding: '8px 16px', marginBottom: '32px',
+                  padding: '8px 16px', marginBottom: '24px',
                 }}>
                   <span style={{ fontSize: '16px', fontWeight: '700', color: '#4040ca', fontFamily: 'monospace' }}>
                     {resultProtocol}
                   </span>
                 </div>
                 <br />
-                <p style={{ color: '#94a3b8', fontSize: '13px', marginBottom: '32px' }}>
-                  A equipe Benavera está analisando sua solicitação. Você acompanha tudo pelo painel.
+                <p style={{ color: '#64748b', fontSize: '13.5px', maxWidth: '460px', margin: '0 auto 32px', lineHeight: 1.55 }}>
+                  Assim que a equipe Benavera liberar a <strong>Etapa 1</strong>, o formulário completo da{' '}
+                  <strong>Etapa 2</strong> (dados pessoais, RG, benefício, endereço e referências) ficará disponível na tela desta solicitação.
                 </p>
                 <div style={{ display: 'flex', gap: '12px', justifyContent: 'center' }}>
                   <button

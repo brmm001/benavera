@@ -3,8 +3,9 @@
 
 import { sql } from './benavera-db';
 import type { ApplicationStatus, InternalDecision } from './benavera-db';
-import type { SessionPayload } from './auth';
+import { isBenaveraStaff, type SessionPayload } from './auth';
 import { notifyApplicationStatusEmails } from './email-reports';
+import { validateStage2FinancingPayload, type Stage2FinancingData } from './financing-fields';
 
 // ── State Machine ────────────────────────────────────────────────────────────
 // Define transições válidas de status
@@ -400,6 +401,7 @@ export async function approveCreditDirectly(
       status = 'APPROVED'::application_status,
       internal_decision = 'APPROVED_TO_PROCEED'::internal_decision,
       lender_decision = 'APPROVED'::lender_decision,
+      stage2_status = CASE WHEN credit_stage >= 2 OR stage2_status = 'SUBMITTED' THEN 'APPROVED' ELSE stage2_status END,
       internal_decision_note = COALESCE(${trimmedNote}, internal_decision_note),
       internal_decision_at = NOW(),
       internal_decision_by = ${actor.userId},
@@ -505,6 +507,239 @@ export async function reopenApplicationForReview(
   });
 
   return { success: true };
+}
+
+// ── Liberar Etapa 1 e solicitar Etapa 2 (+ informações complementares) ───────
+export async function requestFinancingStage2(
+  applicationId: string,
+  actor: SessionPayload,
+  note?: string
+): Promise<{ success: boolean; error?: string }> {
+  const existingRows = await sql`
+    SELECT id, protocol, clinic_id, status, credit_stage, stage2_status
+    FROM applications
+    WHERE id = ${applicationId}::uuid
+    LIMIT 1
+  `;
+  const app = existingRows[0];
+  if (!app) return { success: false, error: 'Solicitação não encontrada.' };
+
+  const oldStatus = String(app.status) as ApplicationStatus;
+  if (['PAYOUT_COMPLETED', 'TREATMENT_RELEASED'].includes(oldStatus)) {
+    return { success: false, error: 'Esta solicitação já foi paga/concluída.' };
+  }
+
+  const trimmedNote =
+    note?.trim() ||
+    'Etapa 1 liberada! Preencha os dados completos da Etapa 2 (dados pessoais, RG, benefício, endereço e referências) para prosseguirmos com a análise de crédito.';
+
+  await sql`
+    UPDATE applications
+    SET
+      credit_stage = 2,
+      stage2_status = 'PENDING',
+      stage2_requested_at = NOW(),
+      stage2_requested_by = ${actor.userId}::uuid,
+      stage2_note = ${trimmedNote},
+      status = 'AWAITING_CLINIC'::application_status,
+      internal_decision = 'NEEDS_INFORMATION'::internal_decision,
+      internal_decision_note = ${trimmedNote},
+      internal_decision_at = NOW(),
+      internal_decision_by = ${actor.userId}::uuid,
+      decline_reason = NULL,
+      updated_at = NOW()
+    WHERE id = ${applicationId}::uuid
+  `;
+
+  await logEvent({
+    applicationId,
+    actorType: 'USER',
+    actorId: actor.userId,
+    actorName: actor.name,
+    event: 'STAGE2_REQUESTED',
+    oldStatus,
+    newStatus: 'AWAITING_CLINIC',
+    metadata: { creditStage: 2, note: trimmedNote },
+  });
+
+  // Notificar usuários ativos da clínica no painel
+  try {
+    const clinicUsers = await sql`
+      SELECT id FROM users WHERE clinic_id = ${String(app.clinic_id)}::uuid AND ativo = true
+    `;
+    await Promise.all(
+      clinicUsers.map(u =>
+        createNotification({
+          userId: String(u.id),
+          clinicId: String(app.clinic_id),
+          tipo: 'STAGE2_REQUESTED',
+          titulo: `Etapa 2 liberada — ${String(app.protocol)}`,
+          mensagem: trimmedNote,
+          link: `/financiamentos/${applicationId}`,
+        })
+      )
+    );
+  } catch (err) {
+    console.error('[Stage2 Request Notification]', err);
+  }
+
+  return { success: true };
+}
+
+// ── Enviar dados completos da Etapa 2 (clínica ou admin) ─────────────────────
+export async function submitFinancingStage2(
+  applicationId: string,
+  actor: SessionPayload,
+  rawPayload: unknown
+): Promise<{
+  success: boolean;
+  statusCode?: number;
+  error?: string;
+  errors?: string[];
+  stage2Data?: Stage2FinancingData;
+}> {
+  const existingRows = await sql`
+    SELECT id, protocol, clinic_id, patient_id, status, credit_stage, stage2_status
+    FROM applications
+    WHERE id = ${applicationId}::uuid
+    LIMIT 1
+  `;
+  const app = existingRows[0];
+  if (!app) {
+    return { success: false, statusCode: 404, error: 'Solicitação não encontrada.' };
+  }
+
+  const staff = isBenaveraStaff(actor.role);
+  if (!staff && String(app.clinic_id) !== String(actor.clinicId || '')) {
+    return { success: false, statusCode: 403, error: 'Acesso negado.' };
+  }
+
+  const oldStatus = String(app.status) as ApplicationStatus;
+  if (['PAYOUT_COMPLETED', 'TREATMENT_RELEASED'].includes(oldStatus)) {
+    return { success: false, statusCode: 400, error: 'Esta solicitação já foi paga/concluída.' };
+  }
+
+  const currentStage2Status = String(app.stage2_status || 'NOT_REQUESTED');
+  if (!staff && currentStage2Status !== 'PENDING') {
+    return {
+      success: false,
+      statusCode: 409,
+      error:
+        currentStage2Status === 'NOT_REQUESTED'
+          ? 'A Etapa 2 ainda não foi liberada pela Benavera para esta solicitação.'
+          : 'Os dados da Etapa 2 já foram enviados e estão em análise pela Benavera.',
+    };
+  }
+
+  const validation = validateStage2FinancingPayload(rawPayload);
+  if (!validation.ok) {
+    return {
+      success: false,
+      statusCode: 400,
+      error: validation.errors[0],
+      errors: validation.errors,
+    };
+  }
+
+  const d = validation.data;
+  const referenciasJson = JSON.stringify(d.referencias);
+  const stage2Json = JSON.stringify(d);
+
+  // Atualizar cadastro completo do paciente/titular
+  if (app.patient_id) {
+    await sql`
+      UPDATE patients
+      SET
+        cpf = ${d.cpfCnpj},
+        nome = ${d.nome},
+        data_nascimento = ${d.dataNascimento}::date,
+        sexo = ${d.sexo},
+        estado_civil = ${d.estadoCivil || null},
+        nacionalidade = ${d.nacionalidade},
+        naturalidade = ${d.naturalidade},
+        alfabetizado = ${d.alfabetizado},
+        telefone = ${d.telefone || null},
+        celular = ${d.celular},
+        email = ${d.email},
+        nome_mae = ${d.nomeMae},
+        nome_pai = ${d.nomePai || null},
+        rg_numero = ${d.rgNumero},
+        rg_orgao_emissor = ${d.rgOrgaoEmissor},
+        rg_data_emissao = ${d.rgDataEmissao}::date,
+        rg_estado = ${d.rgEstado},
+        beneficio_matricula = ${d.beneficioMatricula},
+        cep = ${d.cep},
+        logradouro = ${d.logradouro},
+        numero = ${d.numero},
+        bairro = ${d.bairro},
+        complemento = ${d.complemento || null},
+        cidade = ${d.cidade},
+        estado = ${d.estado},
+        referencias = ${referenciasJson}::jsonb,
+        updated_at = NOW()
+      WHERE id = ${String(app.patient_id)}::uuid
+    `;
+  }
+
+  // Atualizar solicitação: se estava aguardando Etapa 2 ou enviado pela clínica, retorna para INTERNAL_REVIEW
+  const moveBackToReview = !staff || currentStage2Status === 'PENDING' || oldStatus === 'AWAITING_CLINIC';
+  const nextStatus: ApplicationStatus = moveBackToReview ? 'INTERNAL_REVIEW' : oldStatus;
+  const nextStage2Status = oldStatus === 'APPROVED' && staff ? 'APPROVED' : 'SUBMITTED';
+
+  await sql`
+    UPDATE applications
+    SET
+      credit_stage = 2,
+      stage2_status = ${nextStage2Status},
+      stage2_submitted_at = NOW(),
+      stage2_data = ${stage2Json}::jsonb,
+      status = ${nextStatus}::application_status,
+      internal_decision = CASE WHEN ${moveBackToReview} THEN 'PENDING'::internal_decision ELSE internal_decision END,
+      updated_at = NOW()
+    WHERE id = ${applicationId}::uuid
+  `;
+
+  await logEvent({
+    applicationId,
+    actorType: 'USER',
+    actorId: actor.userId,
+    actorName: actor.name,
+    event: 'STAGE2_SUBMITTED',
+    oldStatus,
+    newStatus: nextStatus,
+    metadata: {
+      creditStage: 2,
+      referenciasCount: d.referencias.length,
+      rgOrgaoEmissor: d.rgOrgaoEmissor,
+      rgEstado: d.rgEstado,
+    },
+  });
+
+  // Notificar analistas/admins da Benavera quando a clínica envia a Etapa 2
+  if (!staff) {
+    try {
+      const staffUsers = await sql`
+        SELECT id FROM users
+        WHERE role::text IN ('BENAVERA_ADMIN', 'BENAVERA_ANALYST') AND ativo = true
+      `;
+      await Promise.all(
+        staffUsers.map(u =>
+          createNotification({
+            userId: String(u.id),
+            clinicId: String(app.clinic_id),
+            tipo: 'STAGE2_SUBMITTED',
+            titulo: `Etapa 2 recebida — ${String(app.protocol)}`,
+            mensagem: `A clínica enviou a ficha completa da Etapa 2 para ${d.nome}. Pronto para análise final.`,
+            link: `/admin/solicitacoes/${applicationId}`,
+          })
+        )
+      );
+    } catch (err) {
+      console.error('[Stage2 Submit Notification]', err);
+    }
+  }
+
+  return { success: true, stage2Data: d };
 }
 
 // ── Encaminhar para parceiro ─────────────────────────────────────────────────

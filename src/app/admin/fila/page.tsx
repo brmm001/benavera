@@ -3,6 +3,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
+import { getStageBadgeInfo } from '@/lib/financing-fields';
 
 const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string }> = {
   SUBMITTED: { label: 'Enviada', color: '#7c3aed', bg: '#f5f3ff' },
@@ -163,9 +164,19 @@ export default function FilaPage() {
                         <div style={{ fontSize: '11.5px', color: '#94a3b8' }}>{app.categoria || '—'}</div>
                       </td>
                       <td style={{ padding: '14px 14px' }}>
-                        <span style={{ display: 'inline-block', padding: '4px 10px', borderRadius: '20px', fontSize: '12px', fontWeight: '600', color: st.color, background: st.bg, whiteSpace: 'nowrap' }}>
-                          {st.label}
-                        </span>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
+                          <span style={{ display: 'inline-block', padding: '4px 10px', borderRadius: '20px', fontSize: '12px', fontWeight: '600', color: st.color, background: st.bg, whiteSpace: 'nowrap' }}>
+                            {st.label}
+                          </span>
+                          {(() => {
+                            const sb = getStageBadgeInfo(app.credit_stage, app.stage2_status);
+                            return (
+                              <span style={{ display: 'inline-block', padding: '2px 8px', borderRadius: '14px', fontSize: '11px', fontWeight: '700', color: sb.color, background: sb.bg, border: `1px solid ${sb.border}`, whiteSpace: 'nowrap' }}>
+                                {sb.shortLabel}
+                              </span>
+                            );
+                          })()}
+                        </div>
                       </td>
                       <td style={{ padding: '14px 14px', whiteSpace: 'nowrap' }}>
                         <span style={{ fontSize: '13px', fontWeight: '700', color: time.overSLA ? '#dc2626' : '#64748b' }}>

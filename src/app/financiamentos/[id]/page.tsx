@@ -4,6 +4,9 @@
 import { useState, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import KonsigaOperationalPanel from '@/components/partners/KonsigaOperationalPanel';
+import Stage2CreditForm from '@/components/financiamentos/Stage2CreditForm';
+import Stage2SummaryCard from '@/components/financiamentos/Stage2SummaryCard';
+import { getStageBadgeInfo } from '@/lib/financing-fields';
 
 const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string }> = {
   SUBMITTED: { label: 'Enviado', color: '#d97706', bg: '#fffbeb' },
@@ -159,9 +162,12 @@ export default function FinanciamentoDetailPage() {
   const elapsed = timeSince(app.created_at);
   const elapsedMins = Math.floor((Date.now() - new Date(app.created_at).getTime()) / 60000);
   const isOverSLA = elapsedMins > 15 && !['APPROVED', 'CONTRACT_SIGNED', 'PAYOUT_SCHEDULED', 'PAYOUT_COMPLETED', 'TREATMENT_RELEASED', 'DECLINED', 'CANCELLED', 'EXPIRED'].includes(app.status);
+  const stageBadge = getStageBadgeInfo(app.credit_stage, app.stage2_status);
+  const stage2Status = String(app.stage2_status || 'NOT_REQUESTED');
+  const isClosed = ['DECLINED', 'CANCELLED', 'EXPIRED', 'PAYOUT_COMPLETED', 'TREATMENT_RELEASED'].includes(app.status);
 
   return (
-    <div style={{ padding: '40px 48px', maxWidth: '960px' }}>
+    <div style={{ padding: '40px 48px', maxWidth: '1080px' }}>
       {/* Back */}
       <button onClick={() => router.push('/financiamentos')}
         style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748b', fontSize: '14px', marginBottom: '24px', display: 'flex', alignItems: 'center', gap: '6px', fontFamily: 'inherit' }}>
@@ -169,14 +175,17 @@ export default function FinanciamentoDetailPage() {
       </button>
 
       {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '32px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '24px' }}>
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '8px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '8px', flexWrap: 'wrap' }}>
             <h1 style={{ margin: 0, fontSize: '24px', fontWeight: '800', color: '#1c1d4c', fontFamily: 'monospace' }}>
               {app.protocol}
             </h1>
             <span style={{ padding: '4px 12px', borderRadius: '20px', fontSize: '13px', fontWeight: '600', color: st.color, background: st.bg }}>
               {st.label}
+            </span>
+            <span style={{ padding: '4px 12px', borderRadius: '20px', fontSize: '12px', fontWeight: '700', color: stageBadge.color, background: stageBadge.bg, border: `1px solid ${stageBadge.border}` }}>
+              {stageBadge.label}
             </span>
           </div>
           <p style={{ margin: 0, fontSize: '14px', color: isOverSLA ? '#dc2626' : '#94a3b8', fontWeight: isOverSLA ? '600' : '400' }}>
@@ -186,16 +195,92 @@ export default function FinanciamentoDetailPage() {
         </div>
       </div>
 
+      {/* Stepper de 2 Etapas */}
+      <div style={{
+        display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '12px',
+        background: '#fff', border: '1px solid #e2e8f0', borderRadius: '14px',
+        padding: '16px 20px', marginBottom: '24px',
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <div style={{ width: '28px', height: '28px', borderRadius: '50%', background: '#059669', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '13px', fontWeight: 800, flexShrink: 0 }}>✓</div>
+          <div>
+            <div style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a' }}>Etapa 1 — Solicitação inicial</div>
+            <div style={{ fontSize: '11.5px', color: '#059669', fontWeight: 600 }}>Concluída</div>
+          </div>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <div style={{
+            width: '28px', height: '28px', borderRadius: '50%', flexShrink: 0,
+            background: stage2Status === 'SUBMITTED' || stage2Status === 'APPROVED' ? '#059669' : stage2Status === 'PENDING' ? '#6370f1' : '#e2e8f0',
+            color: stage2Status === 'NOT_REQUESTED' ? '#64748b' : '#fff',
+            display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '13px', fontWeight: 800,
+          }}>
+            {stage2Status === 'SUBMITTED' || stage2Status === 'APPROVED' ? '✓' : '2'}
+          </div>
+          <div>
+            <div style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a' }}>Etapa 2 — Dados completos</div>
+            <div style={{ fontSize: '11.5px', fontWeight: 600, color: stage2Status === 'PENDING' ? '#4338ca' : stage2Status === 'SUBMITTED' || stage2Status === 'APPROVED' ? '#059669' : '#64748b' }}>
+              {stage2Status === 'PENDING'
+                ? 'Liberada — preencher abaixo'
+                : stage2Status === 'SUBMITTED'
+                  ? 'Enviada para análise'
+                  : stage2Status === 'APPROVED'
+                    ? 'Aprovada'
+                    : 'Aguardando liberação Benavera'}
+            </div>
+          </div>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <div style={{
+            width: '28px', height: '28px', borderRadius: '50%', flexShrink: 0,
+            background: ['APPROVED', 'OFFERS_AVAILABLE', 'OFFER_SELECTED', 'CONTRACT_SIGNED', 'PAYOUT_COMPLETED', 'TREATMENT_RELEASED'].includes(app.status) ? '#059669' : '#e2e8f0',
+            color: ['APPROVED', 'OFFERS_AVAILABLE', 'OFFER_SELECTED', 'CONTRACT_SIGNED', 'PAYOUT_COMPLETED', 'TREATMENT_RELEASED'].includes(app.status) ? '#fff' : '#64748b',
+            display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '13px', fontWeight: 800,
+          }}>
+            {['APPROVED', 'CONTRACT_SIGNED', 'PAYOUT_COMPLETED', 'TREATMENT_RELEASED'].includes(app.status) ? '✓' : '3'}
+          </div>
+          <div>
+            <div style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a' }}>Decisão e Proposta</div>
+            <div style={{ fontSize: '11.5px', color: '#64748b', fontWeight: 600 }}>{st.label}</div>
+          </div>
+        </div>
+      </div>
+
+      {/* Formulário da Etapa 2 quando liberado pela Benavera */}
+      {stage2Status === 'PENDING' && !isClosed && (
+        <Stage2CreditForm
+          applicationId={String(id)}
+          initialApp={app}
+          stage2Note={app.stage2_note}
+          mode="clinic"
+          onSubmitted={loadData}
+        />
+      )}
+
+      {/* Aviso quando ainda está na Etapa 1 aguardando liberação */}
+      {stage2Status === 'NOT_REQUESTED' && !isClosed && (
+        <div style={{
+          background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '12px',
+          padding: '14px 18px', marginBottom: '20px', fontSize: '13.5px', color: '#334155',
+        }}>
+          <strong>Etapa 1 em análise:</strong> assim que a Benavera liberar a Etapa 1, o formulário da{' '}
+          <strong>Etapa 2</strong> (dados pessoais completos, RG, benefício, endereço e referências) aparecerá automaticamente aqui para preenchimento.
+        </div>
+      )}
+
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 340px', gap: '24px' }}>
         {/* Main */}
         <div>
+          {/* Resumo da Etapa 2 quando já enviada */}
+          {stage2Status !== 'PENDING' && <Stage2SummaryCard app={app} />}
+
           {/* Dados */}
           <div style={{ background: 'white', borderRadius: '14px', padding: '24px', border: '1px solid #f1f5f9', marginBottom: '20px' }}>
             <h2 style={{ margin: '0 0 20px', fontSize: '15px', fontWeight: '700', color: '#1c1d4c' }}>Paciente</h2>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
               {[
                 ['Nome', app.patient_nome],
-                ['CPF', app.patient_cpf],
+                ['CPF/CNPJ', app.patient_cpf],
                 ['Celular', app.patient_celular],
                 ['E-mail', app.patient_email],
               ].map(([l, v]) => (
