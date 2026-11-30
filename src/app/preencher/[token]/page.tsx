@@ -321,11 +321,30 @@ export default function PreencherFinanciamentoPublicPage() {
               Seus dados foram enviados com segurança para <strong>{linkData.clinicNome}</strong> e para a análise de crédito da <strong>Benavera</strong>.
             </p>
             {completedProtocol && (
-              <div style={{ display: 'inline-block', background: '#eef2ff', border: '1px solid #c7d2fe', borderRadius: '10px', padding: '10px 20px', marginBottom: '22px' }}>
+              <div style={{ display: 'inline-block', background: '#eef2ff', border: '1px solid #c7d2fe', borderRadius: '10px', padding: '10px 20px', marginBottom: '20px' }}>
                 <div style={{ fontSize: '11px', fontWeight: 700, color: '#6370f1', textTransform: 'uppercase' }}>Protocolo</div>
                 <div style={{ fontSize: '18px', fontWeight: 800, color: '#1c1d4c', fontFamily: 'monospace' }}>{completedProtocol}</div>
               </div>
             )}
+
+            <div
+              style={{
+                background: '#fffbeb',
+                border: '1.5px solid #fcd34d',
+                borderRadius: '12px',
+                padding: '16px 18px',
+                marginBottom: '20px',
+                textAlign: 'left',
+              }}
+            >
+              <div style={{ fontSize: '14px', fontWeight: 800, color: '#92400e', marginBottom: '6px' }}>
+                📱 Fique atento ao recebimento de SMS!
+              </div>
+              <p style={{ margin: 0, fontSize: '13.5px', color: '#78350f', lineHeight: 1.55 }}>
+                Com o cadastro finalizado, acompanhe atentamente o <strong>SMS no celular informado</strong> — você poderá receber um código ou link por SMS para confirmar e concluir a liberação do seu financiamento.
+              </p>
+            </div>
+
             <p style={{ margin: 0, fontSize: '13px', color: '#64748b', lineHeight: 1.55 }}>
               {completedStage === 'STAGE2'
                 ? 'A equipe já recebeu suas informações complementares e entrará em contato assim que a análise for concluída.'
@@ -602,6 +621,21 @@ export default function PreencherFinanciamentoPublicPage() {
                   style={{ ...inputStyle, resize: 'vertical' }}
                 />
               </div>
+            </div>
+
+            <div
+              style={{
+                background: '#fffbeb',
+                border: '1.5px solid #fcd34d',
+                borderRadius: '12px',
+                padding: '14px 16px',
+                marginBottom: '18px',
+                fontSize: '13.5px',
+                color: '#92400e',
+                lineHeight: 1.5,
+              }}
+            >
+              <strong>📱 Atenção ao finalizar o cadastro:</strong> fique atento ao <strong>recebimento de SMS</strong> no celular cadastrado para confirmação e conclusão do financiamento.
             </div>
 
             <button

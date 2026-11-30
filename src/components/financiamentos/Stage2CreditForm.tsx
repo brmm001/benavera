@@ -484,6 +484,23 @@ export default function Stage2CreditForm({
         )}
       </div>
 
+      {/* Aviso de SMS na última etapa */}
+      <div
+        style={{
+          background: '#fffbeb',
+          border: '1.5px solid #fcd34d',
+          borderRadius: '10px',
+          padding: '12px 14px',
+          marginBottom: '18px',
+          fontSize: '13px',
+          color: '#92400e',
+          lineHeight: 1.5,
+        }}
+      >
+        <strong>📱 Atenção ao finalizar o cadastro:</strong> oriente o cliente a ficar atento ao{' '}
+        <strong>recebimento de SMS</strong> no celular informado para confirmação e conclusão do financiamento.
+      </div>
+
       {/* Botão de envio */}
       <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
         <button

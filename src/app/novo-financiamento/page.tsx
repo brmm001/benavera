@@ -754,12 +754,19 @@ export default function NovoFinanciamentoPage() {
                 <p style={{ color: '#64748b', marginBottom: '8px' }}>
                   Ficha cadastral completa registrada para análise da Benavera.
                 </p>
-                <div style={{ display: 'inline-block', background: '#f0f4ff', borderRadius: '8px', padding: '8px 16px', marginBottom: '24px' }}>
+                <div style={{ display: 'inline-block', background: '#f0f4ff', borderRadius: '8px', padding: '8px 16px', marginBottom: '20px' }}>
                   <span style={{ fontSize: '16px', fontWeight: '700', color: '#4040ca', fontFamily: 'monospace' }}>
                     {resultProtocol}
                   </span>
                 </div>
-                <br />
+                <div style={{
+                  maxWidth: '480px', margin: '0 auto 20px', background: '#fffbeb',
+                  border: '1.5px solid #fcd34d', borderRadius: '12px', padding: '14px 16px',
+                  fontSize: '13px', color: '#92400e', lineHeight: 1.5, textAlign: 'left',
+                }}>
+                  <strong>📱 Avise o cliente sobre o SMS:</strong> oriente o paciente a ficar atento ao{' '}
+                  <strong>recebimento de SMS</strong> no celular cadastrado ao finalizar o processo para confirmação e assinatura.
+                </div>
                 <p style={{ color: '#64748b', fontSize: '13.5px', maxWidth: '480px', margin: '0 auto 32px', lineHeight: 1.55 }}>
                   Assim que a equipe Benavera liberar a <strong>Etapa 1</strong>, se forem necessárias informações adicionais, a{' '}
                   <strong>Etapa 2 (+ infos)</strong> ficará disponível diretamente na tela desta solicitação.
