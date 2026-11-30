@@ -62,6 +62,10 @@ export default function FinanciamentoDetailPage() {
   const [generatingLink, setGeneratingLink] = useState(false);
   const [proposalLink, setProposalLink] = useState('');
   const [copied, setCopied] = useState(false);
+  const [stage2LinkLoading, setStage2LinkLoading] = useState(false);
+  const [stage2ClientLink, setStage2ClientLink] = useState<{ url: string; whatsappUrl: string } | null>(null);
+  const [stage2LinkCopied, setStage2LinkCopied] = useState(false);
+  const [stage2LinkError, setStage2LinkError] = useState<string | null>(null);
 
   async function loadData() {
     setLoadError(null);
@@ -108,6 +112,28 @@ export default function FinanciamentoDetailPage() {
     await navigator.clipboard.writeText(url);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
+  }
+
+  async function handleGenerateStage2ClientLink() {
+    setStage2LinkLoading(true);
+    setStage2LinkError(null);
+    try {
+      const res = await fetch('/api/applications/client-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'STAGE2', applicationId: String(id) }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || !d.url) {
+        setStage2LinkError(d.error || 'Não foi possível gerar o link.');
+      } else {
+        setStage2ClientLink({ url: d.url, whatsappUrl: d.whatsappUrl });
+      }
+    } catch {
+      setStage2LinkError('Erro de conexão ao gerar link.');
+    } finally {
+      setStage2LinkLoading(false);
+    }
   }
 
   async function handleSendWhatsApp() {
@@ -248,13 +274,75 @@ export default function FinanciamentoDetailPage() {
 
       {/* Formulário da Etapa 2 quando liberado pela Benavera */}
       {stage2Status === 'PENDING' && !isClosed && (
-        <Stage2CreditForm
-          applicationId={String(id)}
-          initialApp={app}
-          stage2Note={app.stage2_note}
-          mode="clinic"
-          onSubmitted={loadData}
-        />
+        <>
+          <div style={{
+            background: '#ecfdf5', border: '1px solid #a7f3d0', borderRadius: '14px',
+            padding: '16px 20px', marginBottom: '16px',
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+              <div>
+                <div style={{ fontSize: '13.5px', fontWeight: 800, color: '#065f46' }}>
+                  🔗 Quer que o próprio cliente preencha a Etapa 2?
+                </div>
+                <div style={{ fontSize: '12.5px', color: '#047857', marginTop: '2px' }}>
+                  Gere um link seguro e envie pelo WhatsApp para o cliente responder diretamente do celular.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleGenerateStage2ClientLink}
+                disabled={stage2LinkLoading}
+                style={{
+                  padding: '9px 14px', background: '#059669', color: '#fff',
+                  border: 'none', borderRadius: '8px', cursor: 'pointer',
+                  fontSize: '13px', fontWeight: 700, fontFamily: 'inherit', whiteSpace: 'nowrap',
+                }}
+              >
+                {stage2LinkLoading ? 'Gerando…' : '🔗 Gerar link da Etapa 2 p/ cliente'}
+              </button>
+            </div>
+            {stage2LinkError && (
+              <p style={{ margin: '8px 0 0', fontSize: '12.5px', color: '#dc2626', fontWeight: 600 }}>{stage2LinkError}</p>
+            )}
+            {stage2ClientLink && (
+              <div style={{ marginTop: '12px', display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                <input
+                  type="text"
+                  readOnly
+                  value={stage2ClientLink.url}
+                  style={{ flex: 1, minWidth: '220px', padding: '8px 10px', border: '1px solid #a7f3d0', borderRadius: '8px', fontSize: '12px', fontFamily: 'monospace', background: '#fff' }}
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await navigator.clipboard.writeText(stage2ClientLink.url);
+                    setStage2LinkCopied(true);
+                    setTimeout(() => setStage2LinkCopied(false), 2000);
+                  }}
+                  style={{ padding: '8px 12px', background: stage2LinkCopied ? '#047857' : '#4f46e5', color: '#fff', border: 'none', borderRadius: '8px', fontSize: '12px', fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}
+                >
+                  {stage2LinkCopied ? '✓ Copiado!' : 'Copiar link'}
+                </button>
+                <a
+                  href={stage2ClientLink.whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ padding: '8px 12px', background: '#25D366', color: '#fff', borderRadius: '8px', fontSize: '12px', fontWeight: 700, textDecoration: 'none' }}
+                >
+                  📱 Enviar no WhatsApp
+                </a>
+              </div>
+            )}
+          </div>
+
+          <Stage2CreditForm
+            applicationId={String(id)}
+            initialApp={app}
+            stage2Note={app.stage2_note}
+            mode="clinic"
+            onSubmitted={loadData}
+          />
+        </>
       )}
 
       {/* Aviso quando ainda está na Etapa 1 aguardando liberação */}

@@ -5,6 +5,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import BorrowerFieldsSection from '@/components/financiamentos/BorrowerFieldsSection';
+import ClientFillLinkModal from '@/components/financiamentos/ClientFillLinkModal';
 import {
   createEmptyBorrowerForm,
   formatCep,
@@ -136,6 +137,7 @@ export default function NovoFinanciamentoPage() {
   const [processingError, setProcessingError] = useState('');
   const [resultApplicationId, setResultApplicationId] = useState('');
   const [resultProtocol, setResultProtocol] = useState('');
+  const [showClientLinkModal, setShowClientLinkModal] = useState(false);
 
   const valorTratamentoNum = parseCurrency(valorTratamento);
   const entradaNum = parseCurrency(entrada);
@@ -333,12 +335,35 @@ export default function NovoFinanciamentoPage() {
         {/* ── STEP: PATIENT (FICHA COMPLETA ETAPA 1) ──────────────────── */}
         {step === 'patient' && (
           <div>
-            <h2 style={{ margin: '0 0 8px', fontSize: '26px', fontWeight: '800', color: '#1c1d4c' }}>
-              Etapa 1 — Ficha do Financiamento
-            </h2>
-            <p style={{ margin: '0 0 18px', color: '#64748b', fontSize: '14px' }}>
-              Preencha os dados cadastrais do titular. Campos com <strong style={{ color: '#dc2626' }}>*</strong> são obrigatórios.
-            </p>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '16px', flexWrap: 'wrap', marginBottom: '18px' }}>
+              <div>
+                <h2 style={{ margin: '0 0 8px', fontSize: '26px', fontWeight: '800', color: '#1c1d4c' }}>
+                  Etapa 1 — Ficha do Financiamento
+                </h2>
+                <p style={{ margin: 0, color: '#64748b', fontSize: '14px' }}>
+                  Preencha os dados cadastrais do titular ou envie o link para o próprio cliente preencher. Campos com <strong style={{ color: '#dc2626' }}>*</strong> são obrigatórios.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowClientLinkModal(true)}
+                style={{
+                  padding: '11px 18px',
+                  background: '#059669',
+                  color: '#fff',
+                  border: 'none',
+                  borderRadius: '10px',
+                  fontSize: '13.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  fontFamily: 'inherit',
+                  boxShadow: '0 4px 12px rgba(5, 150, 105, 0.28)',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                🔗 Enviar link para o cliente preencher
+              </button>
+            </div>
 
             <div
               style={{
@@ -793,6 +818,17 @@ export default function NovoFinanciamentoPage() {
           </div>
         )}
       </div>
+
+      <ClientFillLinkModal
+        open={showClientLinkModal}
+        onClose={() => setShowClientLinkModal(false)}
+        defaultCategoria={categoria}
+        defaultProcedimento={procedimento}
+        defaultValor={valorTratamento}
+        defaultEntrada={entrada}
+        defaultClientName={borrowerForm.nome}
+        defaultClientPhone={borrowerForm.celular}
+      />
     </div>
   );
 }

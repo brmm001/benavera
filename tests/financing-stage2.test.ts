@@ -22,6 +22,13 @@ import {
   validateStage2ComplementaryPayload,
   validateStage2FinancingPayload,
 } from '../src/lib/financing-fields';
+import {
+  buildClientFinancingUrl,
+  buildClientWhatsAppShareUrl,
+  generateClientLinkToken,
+  isValidClientLinkToken,
+  validateStage2ExtraOnlyPayload,
+} from '../src/lib/client-financing-link';
 
 function makeValidPayload(overrides: Record<string, unknown> = {}) {
   return {
@@ -176,6 +183,62 @@ describe('Financiamento Etapa 2 — Validação Estrita de Payload', () => {
     if (completeStage2.ok) {
       assert.equal(completeStage2.data.rendaMensal, 8500);
       assert.equal(completeStage2.data.profissao, 'Dentista');
+    }
+  });
+});
+
+describe('Link Público de Autopreenchimento pelo Cliente (/preencher/[token])', () => {
+  it('gera tokens hex seguros de 64 caracteres, valida formato e constrói URL + WhatsApp', () => {
+    const t1 = generateClientLinkToken();
+    const t2 = generateClientLinkToken();
+    assert.equal(t1.length, 64);
+    assert.notEqual(t1, t2);
+    assert.equal(isValidClientLinkToken(t1), true);
+    assert.equal(isValidClientLinkToken('curto'), false);
+    assert.equal(isValidClientLinkToken('../etc/passwd'), false);
+
+    const url = buildClientFinancingUrl(t1, 'https://www.benavera.com.br');
+    assert.equal(url, `https://www.benavera.com.br/preencher/${t1}`);
+
+    const wa1 = buildClientWhatsAppShareUrl({
+      phone: '(11) 99999-8888',
+      clientName: 'Maria Silva',
+      clinicName: 'Odonto Prime',
+      url,
+      mode: 'STAGE1',
+      procedimento: 'Implante',
+    });
+    assert.ok(wa1.startsWith('https://wa.me/5511999998888?text='));
+    assert.ok(decodeURIComponent(wa1).includes('Maria'));
+    assert.ok(decodeURIComponent(wa1).includes(url));
+
+    const wa2 = buildClientWhatsAppShareUrl({
+      url,
+      mode: 'STAGE2',
+    });
+    assert.ok(wa2.startsWith('https://wa.me/?text='));
+    assert.ok(decodeURIComponent(wa2).includes('Etapa 2'));
+  });
+
+  it('valida dados complementares da Etapa 2 isoladamente sem exigir reenvio de PII', () => {
+    const bad = validateStage2ExtraOnlyPayload({ profissao: '', vinculo: '', rendaMensal: '' });
+    assert.equal(bad.ok, false);
+    if (!bad.ok) {
+      assert.equal(bad.errors.length, 3);
+    }
+
+    const ok = validateStage2ExtraOnlyPayload({
+      profissao: 'Analista de Sistemas',
+      vinculo: 'CLT / ASSALARIADO',
+      rendaMensal: 'R$ 6.200,50',
+      telefoneComercial: '1130304040',
+      bancoNome: 'Nubank',
+      chavePix: 'maria@exemplo.com',
+    });
+    assert.equal(ok.ok, true);
+    if (ok.ok) {
+      assert.equal(ok.data.rendaMensal, 6200.5);
+      assert.equal(ok.data.telefoneComercial, '(11) 3030-4040');
     }
   });
 });

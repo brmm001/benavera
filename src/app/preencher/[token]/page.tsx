@@ -1,0 +1,637 @@
+'use client';
+// src/app/preencher/[token]/page.tsx
+// Página pública (sem login) para o próprio cliente preencher o financiamento (Etapa 1 completa ou Etapa 2 + infos)
+
+import { useState, useEffect, useCallback } from 'react';
+import { useParams } from 'next/navigation';
+import BorrowerFieldsSection from '@/components/financiamentos/BorrowerFieldsSection';
+import {
+  VINCULO_OCUPACAO_OPTIONS,
+  createEmptyBorrowerForm,
+  formatPhoneBR,
+  validateStage2ComplementaryPayload,
+  validateStage2FinancingPayload,
+  type Stage2FinancingData,
+} from '@/lib/financing-fields';
+import { validateStage2ExtraOnlyPayload } from '@/lib/client-financing-link';
+
+const CATEGORIAS = [
+  { value: 'odontologia', label: 'Odontologia' },
+  { value: 'cirurgia_plastica', label: 'Cirurgia plástica' },
+  { value: 'dermatologia', label: 'Dermatologia' },
+  { value: 'estetica', label: 'Estética' },
+  { value: 'oftalmologia', label: 'Oftalmologia' },
+  { value: 'ortopedia', label: 'Ortopedia' },
+  { value: 'fertilidade', label: 'Fertilidade' },
+  { value: 'bariatrica', label: 'Bariátrica' },
+  { value: 'transplante_capilar', label: 'Transplante capilar' },
+  { value: 'outra', label: 'Outra' },
+];
+
+const inputStyle: React.CSSProperties = {
+  width: '100%',
+  padding: '10px 12px',
+  border: '1.5px solid #e2e8f0',
+  borderRadius: '8px',
+  fontSize: '14px',
+  color: '#0f172a',
+  background: '#fff',
+  outline: 'none',
+  boxSizing: 'border-box',
+  fontFamily: 'inherit',
+};
+
+const labelStyle: React.CSSProperties = {
+  display: 'block',
+  fontSize: '12px',
+  fontWeight: 700,
+  color: '#334155',
+  marginBottom: '6px',
+};
+
+function fmtBrl(v: number | string | null | undefined): string {
+  return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(v || 0));
+}
+
+function parseCurrency(formatted: string): number {
+  return parseFloat(formatted.replace(/[R$\s.]/g, '').replace(',', '.')) || 0;
+}
+
+export default function PreencherFinanciamentoPublicPage() {
+  const params = useParams();
+  const token = String(params?.token || '');
+
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [linkData, setLinkData] = useState<any>(null);
+
+  // Etapa 1: ficha completa + tratamento (se não travado) + LGPD
+  const [borrowerForm, setBorrowerForm] = useState<Stage2FinancingData>(() => createEmptyBorrowerForm());
+  const [categoria, setCategoria] = useState('odontologia');
+  const [procedimento, setProcedimento] = useState('');
+  const [valorTratamentoStr, setValorTratamentoStr] = useState('');
+  const [entradaStr, setEntradaStr] = useState('');
+  const [consentAccepted, setConsentAccepted] = useState(false);
+
+  // Etapa 2: + infos complementares
+  const [profissao, setProfissao] = useState('');
+  const [vinculo, setVinculo] = useState('');
+  const [rendaStr, setRendaStr] = useState('');
+  const [empresaNome, setEmpresaNome] = useState('');
+  const [tempoAtividade, setTempoAtividade] = useState('');
+  const [telefoneComercial, setTelefoneComercial] = useState('');
+  const [bancoNome, setBancoNome] = useState('');
+  const [bancoAgencia, setBancoAgencia] = useState('');
+  const [bancoConta, setBancoConta] = useState('');
+  const [chavePix, setChavePix] = useState('');
+  const [observacoesComplementares, setObservacoesComplementares] = useState('');
+
+  const [submitting, setSubmitting] = useState(false);
+  const [errors, setErrors] = useState<string[]>([]);
+  const [submittedResult, setSubmittedResult] = useState<{ stage: string; protocol: string } | null>(null);
+
+  const loadLink = useCallback(async () => {
+    if (!token) return;
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const res = await fetch(`/api/preencher/${encodeURIComponent(token)}`, { cache: 'no-store' });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setLoadError(d.error || 'Este link não está mais disponível.');
+        setLinkData(null);
+        return;
+      }
+      setLinkData(d);
+      if (d.activeStage === 'STAGE1') {
+        setCategoria(d.categoria || 'odontologia');
+        setProcedimento(d.procedimento || '');
+        if (d.valorTratamento) {
+          setValorTratamentoStr(fmtBrl(d.valorTratamento));
+        }
+        if (d.entrada) {
+          setEntradaStr(fmtBrl(d.entrada));
+        }
+        setBorrowerForm(prev => ({
+          ...prev,
+          nome: prev.nome || d.clientHintName || '',
+          celular: prev.celular || (d.clientHintPhone ? formatPhoneBR(d.clientHintPhone) : ''),
+        }));
+      }
+    } catch {
+      setLoadError('Erro de conexão ao carregar o formulário. Tente recarregar a página.');
+    } finally {
+      setLoading(false);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    loadLink();
+  }, [loadLink]);
+
+  async function handleSubmitStage1(e: React.FormEvent) {
+    e.preventDefault();
+    setErrors([]);
+
+    const validation = validateStage2FinancingPayload(borrowerForm);
+    const allErrors: string[] = validation.ok ? [] : [...validation.errors];
+
+    const valorTratamentoNum = linkData?.treatmentLocked
+      ? Number(linkData.valorTratamento || 0)
+      : parseCurrency(valorTratamentoStr);
+    const entradaNum = linkData?.treatmentLocked
+      ? Number(linkData.entrada || 0)
+      : parseCurrency(entradaStr);
+    const valorFinanciado = Math.max(0, valorTratamentoNum - entradaNum);
+
+    if (!linkData?.treatmentLocked) {
+      if (!procedimento.trim()) {
+        allErrors.push('Informe o procedimento / tratamento.');
+      }
+      if (valorTratamentoNum <= 0 || valorFinanciado <= 0) {
+        allErrors.push('Informe um valor válido para o tratamento.');
+      }
+    }
+    if (!consentAccepted) {
+      allErrors.push('Aceite a autorização de análise de crédito e privacidade (LGPD) para enviar.');
+    }
+
+    if (allErrors.length > 0 || !validation.ok) {
+      setErrors(allErrors);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await fetch(`/api/preencher/${encodeURIComponent(token)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          borrower: validation.data,
+          categoria,
+          procedimento: linkData?.procedimento || procedimento.trim(),
+          valorTratamento: valorTratamentoNum,
+          entrada: entradaNum,
+          consentAccepted: true,
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || !d.success) {
+        setErrors(Array.isArray(d.errors) && d.errors.length > 0 ? d.errors : [d.error || 'Erro ao enviar ficha.']);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      setSubmittedResult({ stage: 'STAGE1', protocol: String(d.protocol || '') });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch {
+      setErrors(['Erro de conexão ao enviar os dados. Tente novamente.']);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleSubmitStage2(e: React.FormEvent) {
+    e.preventDefault();
+    setErrors([]);
+
+    const extrasPayload = {
+      profissao,
+      vinculo,
+      rendaMensal: rendaStr,
+      empresaNome,
+      tempoAtividade,
+      telefoneComercial,
+      bancoNome,
+      bancoAgencia,
+      bancoConta,
+      chavePix,
+      observacoesComplementares,
+    };
+
+    if (linkData?.needsBorrowerFicha) {
+      const fullCheck = validateStage2ComplementaryPayload(
+        { ...borrowerForm, ...extrasPayload },
+        { requireExtraInfo: true }
+      );
+      if (!fullCheck.ok) {
+        setErrors(fullCheck.errors);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+    } else {
+      const extraCheck = validateStage2ExtraOnlyPayload(extrasPayload);
+      if (!extraCheck.ok) {
+        setErrors(extraCheck.errors);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await fetch(`/api/preencher/${encodeURIComponent(token)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          extras: extrasPayload,
+          ...(linkData?.needsBorrowerFicha ? { borrower: borrowerForm } : {}),
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || !d.success) {
+        setErrors(Array.isArray(d.errors) && d.errors.length > 0 ? d.errors : [d.error || 'Erro ao enviar Etapa 2.']);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      setSubmittedResult({ stage: 'STAGE2', protocol: String(d.protocol || linkData?.protocol || '') });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch {
+      setErrors(['Erro de conexão ao enviar as informações. Tente novamente.']);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  if (loading) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#f8fafc', fontFamily: 'system-ui, -apple-system, sans-serif' }}>
+        <div style={{ textAlign: 'center' }}>
+          <div style={{ width: 44, height: 44, border: '4px solid #e2e8f0', borderTopColor: '#4f46e5', borderRadius: '50%', animation: 'spin 0.9s linear infinite', margin: '0 auto 14px' }} />
+          <p style={{ color: '#64748b', fontSize: '14px' }}>Carregando formulário seguro…</p>
+          <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
+        </div>
+      </div>
+    );
+  }
+
+  if (loadError || !linkData) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#f8fafc', padding: '20px', fontFamily: 'system-ui, -apple-system, sans-serif' }}>
+        <div style={{ maxWidth: '480px', width: '100%', background: '#fff', borderRadius: '18px', padding: '32px', boxShadow: '0 6px 24px rgba(15,23,42,0.06)', textAlign: 'center', border: '1px solid #e2e8f0' }}>
+          <div style={{ fontSize: '40px', marginBottom: '12px' }}>⚠️</div>
+          <h1 style={{ margin: '0 0 8px', fontSize: '20px', fontWeight: 800, color: '#1c1d4c' }}>Link indisponível</h1>
+          <p style={{ margin: '0 0 20px', fontSize: '14px', color: '#64748b', lineHeight: 1.55 }}>
+            {loadError || 'Este link expirou ou não é mais válido. Peça um novo link diretamente para a clínica.'}
+          </p>
+          <div style={{ padding: '12px', borderRadius: '10px', background: '#f8fafc', fontSize: '12.5px', color: '#475569' }}>
+            Benavera · Ambiente seguro de financiamento em saúde
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const showCompleted = Boolean(submittedResult) || linkData.activeStage === 'COMPLETED';
+  const completedProtocol = submittedResult?.protocol || linkData.protocol || '';
+  const completedStage = submittedResult?.stage || (linkData.stage2Status === 'SUBMITTED' || linkData.stage2Status === 'APPROVED' ? 'STAGE2' : 'STAGE1');
+
+  return (
+    <div style={{ minHeight: '100vh', background: '#f8fafc', fontFamily: 'system-ui, -apple-system, sans-serif', color: '#0f172a' }}>
+      {/* Header */}
+      <header style={{ background: '#fff', borderBottom: '1px solid #e2e8f0', padding: '14px 20px', position: 'sticky', top: 0, zIndex: 20 }}>
+        <div style={{ maxWidth: '920px', margin: '0 auto', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <div style={{ width: 34, height: 34, borderRadius: '9px', background: 'linear-gradient(135deg, #6370f1, #4040ca)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', fontWeight: 900, fontSize: '17px' }}>
+              B
+            </div>
+            <div>
+              <div style={{ fontWeight: 800, fontSize: '15px', color: '#1c1d4c', lineHeight: 1.1 }}>Benavera</div>
+              <div style={{ fontSize: '11.5px', color: '#64748b' }}>Formulário seguro de financiamento</div>
+            </div>
+          </div>
+          <div style={{ textAlign: 'right' }}>
+            <div style={{ fontSize: '11px', color: '#64748b' }}>Clínica credenciada</div>
+            <div style={{ fontSize: '13.5px', fontWeight: 700, color: '#1c1d4c' }}>{linkData.clinicNome}</div>
+          </div>
+        </div>
+      </header>
+
+      <main style={{ maxWidth: '920px', margin: '0 auto', padding: '28px 16px 72px' }}>
+        {/* ── TELA DE CONFIRMAÇÃO / JÁ ENVIADO ── */}
+        {showCompleted && (
+          <div style={{ background: '#fff', borderRadius: '18px', border: '1px solid #e2e8f0', padding: '40px 28px', textAlign: 'center', maxWidth: '580px', margin: '24px auto', boxShadow: '0 8px 28px rgba(15,23,42,0.05)' }}>
+            <div style={{ width: 68, height: 68, borderRadius: '18px', background: 'linear-gradient(135deg, #059669, #047857)', color: '#fff', fontSize: '32px', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 20px' }}>
+              ✓
+            </div>
+            <h1 style={{ margin: '0 0 8px', fontSize: '23px', fontWeight: 800, color: '#1c1d4c' }}>
+              {completedStage === 'STAGE2' ? 'Etapa 2 enviada com sucesso!' : 'Ficha enviada com sucesso!'}
+            </h1>
+            <p style={{ margin: '0 0 20px', fontSize: '14.5px', color: '#475569', lineHeight: 1.55 }}>
+              Seus dados foram enviados com segurança para <strong>{linkData.clinicNome}</strong> e para a análise de crédito da <strong>Benavera</strong>.
+            </p>
+            {completedProtocol && (
+              <div style={{ display: 'inline-block', background: '#eef2ff', border: '1px solid #c7d2fe', borderRadius: '10px', padding: '10px 20px', marginBottom: '22px' }}>
+                <div style={{ fontSize: '11px', fontWeight: 700, color: '#6370f1', textTransform: 'uppercase' }}>Protocolo</div>
+                <div style={{ fontSize: '18px', fontWeight: 800, color: '#1c1d4c', fontFamily: 'monospace' }}>{completedProtocol}</div>
+              </div>
+            )}
+            <p style={{ margin: 0, fontSize: '13px', color: '#64748b', lineHeight: 1.55 }}>
+              {completedStage === 'STAGE2'
+                ? 'A equipe já recebeu suas informações complementares e entrará em contato assim que a análise for concluída.'
+                : 'Acompanhe o retorno diretamente com a clínica. Se a equipe solicitar informações complementares (Etapa 2), você poderá preencher usando o link enviado.'}
+            </p>
+          </div>
+        )}
+
+        {/* ── FORMULÁRIO ETAPA 1 (FICHA COMPLETA) ── */}
+        {!showCompleted && linkData.activeStage === 'STAGE1' && (
+          <form onSubmit={handleSubmitStage1}>
+            {/* Resumo do convite / tratamento */}
+            <div style={{ background: 'linear-gradient(135deg, #1c1d4c, #312e81)', color: '#fff', borderRadius: '16px', padding: '24px', marginBottom: '22px' }}>
+              <span style={{ display: 'inline-block', padding: '3px 10px', borderRadius: '20px', fontSize: '11px', fontWeight: 800, background: 'rgba(255,255,255,0.16)', color: '#e0e7ff', marginBottom: '10px' }}>
+                ETAPA 1 DE 2 — FICHA DE FINANCIAMENTO
+              </span>
+              <h1 style={{ margin: '0 0 6px', fontSize: '22px', fontWeight: 800 }}>
+                Preencha sua ficha de financiamento
+              </h1>
+              <p style={{ margin: 0, fontSize: '14px', color: 'rgba(255,255,255,0.82)', lineHeight: 1.5 }}>
+                Enviado por <strong>{linkData.clinicNome}</strong>. Preencha os campos abaixo com atenção; seus dados são criptografados e protegidos pela LGPD.
+              </p>
+
+              {linkData.treatmentLocked && (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '12px', marginTop: '18px', paddingTop: '16px', borderTop: '1px solid rgba(255,255,255,0.15)' }}>
+                  <div>
+                    <div style={{ fontSize: '11px', color: 'rgba(255,255,255,0.65)' }}>Procedimento</div>
+                    <div style={{ fontSize: '14px', fontWeight: 700 }}>{linkData.procedimento || 'Tratamento clínico'}</div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: '11px', color: 'rgba(255,255,255,0.65)' }}>Valor total</div>
+                    <div style={{ fontSize: '16px', fontWeight: 800 }}>{fmtBrl(linkData.valorTratamento)}</div>
+                  </div>
+                  {Number(linkData.entrada || 0) > 0 && (
+                    <div>
+                      <div style={{ fontSize: '11px', color: 'rgba(255,255,255,0.65)' }}>Entrada</div>
+                      <div style={{ fontSize: '16px', fontWeight: 800 }}>{fmtBrl(linkData.entrada)}</div>
+                    </div>
+                  )}
+                  <div>
+                    <div style={{ fontSize: '11px', color: '#6ee7b7' }}>Valor a financiar</div>
+                    <div style={{ fontSize: '18px', fontWeight: 900, color: '#6ee7b7' }}>{fmtBrl(linkData.valorFinanciado)}</div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {linkData.note && (
+              <div style={{ background: '#fffbeb', border: '1px solid #fcd34d', borderRadius: '12px', padding: '12px 16px', marginBottom: '20px', fontSize: '13.5px', color: '#92400e' }}>
+                <strong>Recado da clínica:</strong> {linkData.note}
+              </div>
+            )}
+
+            {errors.length > 0 && (
+              <div style={{ background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '12px', padding: '14px 18px', marginBottom: '20px', color: '#991b1b', fontSize: '13px' }}>
+                <p style={{ margin: '0 0 6px', fontWeight: 700 }}>Verifique os campos obrigatórios abaixo:</p>
+                <ul style={{ margin: 0, paddingLeft: '18px' }}>
+                  {errors.map((err, idx) => (
+                    <li key={idx} style={{ marginBottom: '2px' }}>{err}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* Dados do tratamento caso o link tenha sido gerado sem valor fixo */}
+            {!linkData.treatmentLocked && (
+              <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '16px', padding: '24px', marginBottom: '20px' }}>
+                <h2 style={{ margin: '0 0 14px', fontSize: '13px', fontWeight: 800, color: '#1c1d4c', textTransform: 'uppercase', letterSpacing: '0.06em', borderBottom: '1px solid #e2e8f0', paddingBottom: '8px' }}>
+                  Dados do Tratamento
+                </h2>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '14px' }}>
+                  <div>
+                    <label style={labelStyle}>Categoria *</label>
+                    <select value={categoria} onChange={e => setCategoria(e.target.value)} style={inputStyle}>
+                      {CATEGORIAS.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label style={labelStyle}>Procedimento *</label>
+                    <input
+                      type="text"
+                      placeholder="Ex: Implante dentário, Estética…"
+                      value={procedimento}
+                      onChange={e => setProcedimento(e.target.value)}
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={labelStyle}>Valor do tratamento *</label>
+                    <input
+                      type="text"
+                      placeholder="R$ 0,00"
+                      value={valorTratamentoStr}
+                      onChange={e => {
+                        const digits = e.target.value.replace(/\D/g, '');
+                        if (!digits) { setValorTratamentoStr(''); return; }
+                        setValorTratamentoStr(fmtBrl(parseInt(digits, 10) / 100));
+                      }}
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={labelStyle}>Entrada (opcional)</label>
+                    <input
+                      type="text"
+                      placeholder="R$ 0,00"
+                      value={entradaStr}
+                      onChange={e => {
+                        const digits = e.target.value.replace(/\D/g, '');
+                        if (!digits) { setEntradaStr(''); return; }
+                        setEntradaStr(fmtBrl(parseInt(digits, 10) / 100));
+                      }}
+                      style={inputStyle}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Ficha completa (Dados Pessoais, RG, Benefício, Endereço, Referências) */}
+            <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '16px', padding: '26px', marginBottom: '20px', boxShadow: '0 2px 10px rgba(15,23,42,0.03)' }}>
+              <BorrowerFieldsSection form={borrowerForm} onChange={setBorrowerForm} />
+            </div>
+
+            {/* Consentimento LGPD */}
+            <div style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '12px', padding: '16px', marginBottom: '22px', display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
+              <input
+                type="checkbox"
+                id="client-lgpd-consent"
+                checked={consentAccepted}
+                onChange={e => setConsentAccepted(e.target.checked)}
+                style={{ width: 18, height: 18, marginTop: '2px', cursor: 'pointer', flexShrink: 0 }}
+              />
+              <label htmlFor="client-lgpd-consent" style={{ fontSize: '13px', color: '#78350f', cursor: 'pointer', lineHeight: 1.5 }}>
+                Confirmo que os dados informados são verdadeiros e autorizo a <strong>{linkData.clinicNome}</strong> e a{' '}
+                <strong>Benavera</strong> (junto às instituições financeiras parceiras) a realizarem a análise de crédito, nos termos da LGPD.
+              </label>
+            </div>
+
+            <button
+              type="submit"
+              disabled={submitting}
+              style={{
+                width: '100%',
+                padding: '15px 24px',
+                background: submitting ? '#94a3b8' : 'linear-gradient(135deg, #6370f1, #4040ca)',
+                color: '#fff',
+                border: 'none',
+                borderRadius: '12px',
+                fontSize: '15.5px',
+                fontWeight: 800,
+                cursor: submitting ? 'not-allowed' : 'pointer',
+                fontFamily: 'inherit',
+                boxShadow: submitting ? 'none' : '0 6px 20px rgba(99,112,241,0.35)',
+              }}
+            >
+              {submitting ? 'Enviando sua ficha com segurança…' : 'Enviar ficha para análise →'}
+            </button>
+          </form>
+        )}
+
+        {/* ── FORMULÁRIO ETAPA 2 (+ INFOS COMPLEMENTARES) ── */}
+        {!showCompleted && linkData.activeStage === 'STAGE2' && (
+          <form onSubmit={handleSubmitStage2}>
+            <div style={{ background: 'linear-gradient(135deg, #1c1d4c, #312e81)', color: '#fff', borderRadius: '16px', padding: '24px', marginBottom: '22px' }}>
+              <span style={{ display: 'inline-block', padding: '3px 10px', borderRadius: '20px', fontSize: '11px', fontWeight: 800, background: 'rgba(110,231,183,0.2)', color: '#6ee7b7', marginBottom: '10px' }}>
+                ETAPA 2 DE 2 — INFORMAÇÕES COMPLEMENTARES
+              </span>
+              <h1 style={{ margin: '0 0 6px', fontSize: '22px', fontWeight: 800 }}>
+                {linkData.clientFirstName ? `Olá, ${linkData.clientFirstName}! ` : ''}Complete a Etapa 2 do seu financiamento
+              </h1>
+              <p style={{ margin: 0, fontSize: '14px', color: 'rgba(255,255,255,0.82)', lineHeight: 1.5 }}>
+                Protocolo <strong style={{ fontFamily: 'monospace' }}>{linkData.protocol}</strong> · {linkData.clinicNome}
+                {linkData.valorFinanciado ? ` · A financiar: ${fmtBrl(linkData.valorFinanciado)}` : ''}
+              </p>
+            </div>
+
+            {linkData.stage2Note && (
+              <div style={{ background: '#fffbeb', border: '1px solid #fcd34d', borderRadius: '12px', padding: '14px 16px', marginBottom: '20px', fontSize: '13.5px', color: '#92400e' }}>
+                <strong>Solicitação da análise:</strong> {linkData.stage2Note}
+              </div>
+            )}
+
+            {errors.length > 0 && (
+              <div style={{ background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '12px', padding: '14px 18px', marginBottom: '20px', color: '#991b1b', fontSize: '13px' }}>
+                <p style={{ margin: '0 0 6px', fontWeight: 700 }}>Corrija os campos obrigatórios abaixo:</p>
+                <ul style={{ margin: 0, paddingLeft: '18px' }}>
+                  {errors.map((err, idx) => (
+                    <li key={idx} style={{ marginBottom: '2px' }}>{err}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {linkData.needsBorrowerFicha && (
+              <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '16px', padding: '26px', marginBottom: '20px' }}>
+                <BorrowerFieldsSection form={borrowerForm} onChange={setBorrowerForm} />
+              </div>
+            )}
+
+            <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '16px', padding: '26px', marginBottom: '22px' }}>
+              <h2 style={{ margin: '0 0 14px', fontSize: '13px', fontWeight: 800, color: '#1c1d4c', textTransform: 'uppercase', letterSpacing: '0.06em', borderBottom: '1px solid #e2e8f0', paddingBottom: '8px' }}>
+                Dados Profissionais e Renda
+              </h2>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '14px', marginBottom: '24px' }}>
+                <div>
+                  <label style={labelStyle}>Profissão / Ocupação *</label>
+                  <input type="text" required placeholder="Ex: Engenheiro, Autônomo…" value={profissao} onChange={e => setProfissao(e.target.value)} style={inputStyle} />
+                </div>
+                <div>
+                  <label style={labelStyle}>Vínculo Profissional *</label>
+                  <select required value={vinculo} onChange={e => setVinculo(e.target.value)} style={inputStyle}>
+                    <option value="">SELECIONE</option>
+                    {VINCULO_OCUPACAO_OPTIONS.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label style={labelStyle}>Renda Mensal (R$) *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="R$ 0,00"
+                    value={rendaStr}
+                    onChange={e => {
+                      const digits = e.target.value.replace(/\D/g, '');
+                      if (!digits) { setRendaStr(''); return; }
+                      setRendaStr(fmtBrl(parseInt(digits, 10) / 100));
+                    }}
+                    style={inputStyle}
+                  />
+                </div>
+                <div>
+                  <label style={labelStyle}>Empresa / Fonte Pagadora</label>
+                  <input type="text" placeholder="Nome da empresa ou órgão" value={empresaNome} onChange={e => setEmpresaNome(e.target.value)} style={inputStyle} />
+                </div>
+                <div>
+                  <label style={labelStyle}>Tempo na Atividade / Admissão</label>
+                  <input type="text" placeholder="Ex: 2 anos ou 05/2023" value={tempoAtividade} onChange={e => setTempoAtividade(e.target.value)} style={inputStyle} />
+                </div>
+                <div>
+                  <label style={labelStyle}>Telefone Comercial</label>
+                  <input type="tel" placeholder="(00) 0000-0000" value={telefoneComercial} onChange={e => setTelefoneComercial(formatPhoneBR(e.target.value))} style={inputStyle} />
+                </div>
+              </div>
+
+              <h2 style={{ margin: '0 0 14px', fontSize: '13px', fontWeight: 800, color: '#1c1d4c', textTransform: 'uppercase', letterSpacing: '0.06em', borderBottom: '1px solid #e2e8f0', paddingBottom: '8px' }}>
+                Dados Bancários e Observações (opcional)
+              </h2>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '14px', marginBottom: '14px' }}>
+                <div>
+                  <label style={labelStyle}>Banco</label>
+                  <input type="text" placeholder="Ex: Itaú, Nubank, Caixa…" value={bancoNome} onChange={e => setBancoNome(e.target.value)} style={inputStyle} />
+                </div>
+                <div>
+                  <label style={labelStyle}>Agência</label>
+                  <input type="text" placeholder="0001" value={bancoAgencia} onChange={e => setBancoAgencia(e.target.value)} style={inputStyle} />
+                </div>
+                <div>
+                  <label style={labelStyle}>Conta</label>
+                  <input type="text" placeholder="00000-0" value={bancoConta} onChange={e => setBancoConta(e.target.value)} style={inputStyle} />
+                </div>
+                <div>
+                  <label style={labelStyle}>Chave PIX</label>
+                  <input type="text" placeholder="CPF, celular, e-mail ou aleatória" value={chavePix} onChange={e => setChavePix(e.target.value)} style={inputStyle} />
+                </div>
+              </div>
+              <div>
+                <label style={labelStyle}>Informações adicionais / observações</label>
+                <textarea
+                  rows={3}
+                  placeholder="Adicione informações extras solicitadas pela clínica ou pela Benavera…"
+                  value={observacoesComplementares}
+                  onChange={e => setObservacoesComplementares(e.target.value)}
+                  style={{ ...inputStyle, resize: 'vertical' }}
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={submitting}
+              style={{
+                width: '100%',
+                padding: '15px 24px',
+                background: submitting ? '#94a3b8' : 'linear-gradient(135deg, #6370f1, #4040ca)',
+                color: '#fff',
+                border: 'none',
+                borderRadius: '12px',
+                fontSize: '15.5px',
+                fontWeight: 800,
+                cursor: submitting ? 'not-allowed' : 'pointer',
+                fontFamily: 'inherit',
+                boxShadow: submitting ? 'none' : '0 6px 20px rgba(99,112,241,0.35)',
+              }}
+            >
+              {submitting ? 'Enviando informações da Etapa 2…' : 'Enviar informações da Etapa 2 →'}
+            </button>
+          </form>
+        )}
+
+        {/* Selo de segurança */}
+        <div style={{ marginTop: '28px', padding: '16px 20px', background: '#fff', border: '1px solid #e2e8f0', borderRadius: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', fontSize: '12.5px', color: '#64748b' }}>
+          <span>🔒 Ambiente seguro com criptografia e conformidade LGPD</span>
+          <span>Benavera Soluções Financeiras</span>
+        </div>
+      </main>
+    </div>
+  );
+}

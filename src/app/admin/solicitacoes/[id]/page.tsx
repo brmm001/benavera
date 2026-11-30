@@ -65,6 +65,9 @@ export default function AdminSolicitacaoDetailPage() {
   const [hubSummary, setHubSummary] = useState<Array<{ partner: string; status: string; ms: number; offers: number; motivo?: string }> | null>(null);
   const [showAdminStage2Editor, setShowAdminStage2Editor] = useState(false);
   const [stage2Instruction, setStage2Instruction] = useState('');
+  const [stage2ClientLink, setStage2ClientLink] = useState<{ url: string; whatsappUrl: string } | null>(null);
+  const [stage2LinkLoading, setStage2LinkLoading] = useState(false);
+  const [stage2LinkCopied, setStage2LinkCopied] = useState(false);
 
   useEffect(() => {
     loadData();
@@ -86,6 +89,29 @@ export default function AdminSolicitacaoDetailPage() {
       setLoadError('Erro de conexão ao carregar solicitação.');
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function generateStage2ClientLink() {
+    setStage2LinkLoading(true);
+    setActionFeedback(null);
+    try {
+      const res = await fetch('/api/applications/client-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'STAGE2', applicationId: String(id), note: stage2Instruction || note || undefined }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || !d.url) {
+        setActionFeedback({ kind: 'err', text: d.error || 'Não foi possível gerar o link da Etapa 2.' });
+      } else {
+        setStage2ClientLink({ url: d.url, whatsappUrl: d.whatsappUrl });
+        setActionFeedback({ kind: 'ok', text: 'Link da Etapa 2 gerado para enviar ao cliente!' });
+      }
+    } catch {
+      setActionFeedback({ kind: 'err', text: 'Erro de conexão ao gerar link.' });
+    } finally {
+      setStage2LinkLoading(false);
     }
   }
 
@@ -573,6 +599,41 @@ export default function AdminSolicitacaoDetailPage() {
                     >
                       ↻ Reenviar aviso / atualizar instrução
                     </button>
+                    <button
+                      onClick={generateStage2ClientLink}
+                      disabled={stage2LinkLoading}
+                      style={{ width: '100%', padding: '8px 10px', background: '#059669', color: '#fff', border: 'none', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: '700', fontFamily: 'inherit', marginBottom: '6px' }}
+                    >
+                      {stage2LinkLoading ? 'Gerando link…' : '🔗 Gerar link da Etapa 2 p/ cliente'}
+                    </button>
+                    {stage2ClientLink && (
+                      <div style={{ background: '#fff', border: '1px solid #a7f3d0', borderRadius: '8px', padding: '8px', marginBottom: '6px' }}>
+                        <div style={{ fontSize: '11px', fontFamily: 'monospace', color: '#065f46', wordBreak: 'break-all', marginBottom: '6px' }}>
+                          {stage2ClientLink.url}
+                        </div>
+                        <div style={{ display: 'flex', gap: '6px' }}>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await navigator.clipboard.writeText(stage2ClientLink.url);
+                              setStage2LinkCopied(true);
+                              setTimeout(() => setStage2LinkCopied(false), 2000);
+                            }}
+                            style={{ flex: 1, padding: '6px', background: stage2LinkCopied ? '#047857' : '#4f46e5', color: '#fff', border: 'none', borderRadius: '6px', fontSize: '11.5px', fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}
+                          >
+                            {stage2LinkCopied ? '✓ Copiado' : 'Copiar'}
+                          </button>
+                          <a
+                            href={stage2ClientLink.whatsappUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{ flex: 1, padding: '6px', background: '#25D366', color: '#fff', borderRadius: '6px', fontSize: '11.5px', fontWeight: 700, textDecoration: 'none', textAlign: 'center' }}
+                          >
+                            WhatsApp
+                          </a>
+                        </div>
+                      </div>
+                    )}
                   </>
                 )}
 

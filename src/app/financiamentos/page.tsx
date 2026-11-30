@@ -4,6 +4,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { getStageBadgeInfo } from '@/lib/financing-fields';
+import ClientFillLinkModal from '@/components/financiamentos/ClientFillLinkModal';
 
 const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string }> = {
   DRAFT: { label: 'Rascunho', color: '#64748b', bg: '#f1f5f9' },
@@ -76,6 +77,7 @@ export default function FinanciamentosPage() {
   const [search, setSearch] = useState('');
   const [allowNewApplications, setAllowNewApplications] = useState(true);
   const [blockReason, setBlockReason] = useState<string | null>(null);
+  const [showClientLinkModal, setShowClientLinkModal] = useState(false);
 
   const fetchApps = useCallback(async () => {
     setLoading(true);
@@ -114,19 +116,34 @@ export default function FinanciamentosPage() {
           </p>
         </div>
         {allowNewApplications ? (
-          <button
-            onClick={() => router.push('/novo-financiamento')}
-            style={{
-              padding: '12px 20px',
-              background: 'linear-gradient(135deg, #6370f1, #4040ca)',
-              color: 'white', border: 'none', borderRadius: '10px',
-              fontSize: '14px', fontWeight: '700', cursor: 'pointer',
-              display: 'flex', alignItems: 'center', gap: '6px',
-              boxShadow: '0 4px 12px rgba(99,112,241,0.35)', fontFamily: 'inherit',
-            }}
-          >
-            <span>+</span> Novo financiamento
-          </button>
+          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+            <button
+              onClick={() => setShowClientLinkModal(true)}
+              style={{
+                padding: '12px 18px',
+                background: '#059669',
+                color: 'white', border: 'none', borderRadius: '10px',
+                fontSize: '14px', fontWeight: '700', cursor: 'pointer',
+                display: 'flex', alignItems: 'center', gap: '6px',
+                boxShadow: '0 4px 12px rgba(5,150,105,0.28)', fontFamily: 'inherit',
+              }}
+            >
+              🔗 Enviar link p/ cliente
+            </button>
+            <button
+              onClick={() => router.push('/novo-financiamento')}
+              style={{
+                padding: '12px 20px',
+                background: 'linear-gradient(135deg, #6370f1, #4040ca)',
+                color: 'white', border: 'none', borderRadius: '10px',
+                fontSize: '14px', fontWeight: '700', cursor: 'pointer',
+                display: 'flex', alignItems: 'center', gap: '6px',
+                boxShadow: '0 4px 12px rgba(99,112,241,0.35)', fontFamily: 'inherit',
+              }}
+            >
+              <span>+</span> Novo financiamento
+            </button>
+          </div>
         ) : (
           <span
             title={blockReason || 'Novos financiamentos bloqueados para esta conta'}
@@ -246,6 +263,11 @@ export default function FinanciamentosPage() {
           </div>
         )}
       </div>
+
+      <ClientFillLinkModal
+        open={showClientLinkModal}
+        onClose={() => setShowClientLinkModal(false)}
+      />
     </div>
   );
 }

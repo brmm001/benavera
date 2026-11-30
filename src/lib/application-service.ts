@@ -88,7 +88,7 @@ export async function createApplication(data: {
   procedimento: string;
   valorTratamento: number;
   entrada: number;
-  createdByUserId: string;
+  createdByUserId?: string | null;
   consentIp?: string;
 }): Promise<{ id: string; protocol: string }> {
   // Defesa em profundidade: impedir criação de novos financiamentos para clínicas bloqueadas, inativas ou inadimplentes
@@ -133,6 +133,7 @@ export async function createApplication(data: {
   }
 
   const now = new Date();
+  const safeCreatorId = data.createdByUserId || null;
   const rows = await sql`
     INSERT INTO applications (
       protocol, clinic_id, patient_id, created_by_user_id,
@@ -140,7 +141,7 @@ export async function createApplication(data: {
       status, internal_decision, lender_decision,
       created_at, submitted_at, pre_analysis_started_at
     ) VALUES (
-      ${finalProtocol}, ${data.clinicId}, ${data.patientId}, ${data.createdByUserId},
+      ${finalProtocol}, ${data.clinicId}, ${data.patientId}, ${safeCreatorId},
       ${data.categoria}, ${data.procedimento}, ${data.valorTratamento}, ${data.entrada}, ${valorFinanciado},
       'SUBMITTED', 'PENDING', 'NOT_SUBMITTED',
       ${now.toISOString()}, ${now.toISOString()}, ${now.toISOString()}
@@ -153,14 +154,14 @@ export async function createApplication(data: {
   // Registrar consentimento
   await sql`
     INSERT INTO consent_records (application_id, patient_id, user_id, consent_version, ip_address)
-    VALUES (${app.id}, ${data.patientId}, ${data.createdByUserId}, 'v1.0', ${data.consentIp || null})
+    VALUES (${app.id}, ${data.patientId}, ${safeCreatorId}, 'v1.0', ${data.consentIp || null})
   `;
 
   // Registrar evento
   await logEvent({
     applicationId: String(app.id),
-    actorType: 'USER',
-    actorId: data.createdByUserId,
+    actorType: safeCreatorId ? 'USER' : 'PATIENT',
+    actorId: safeCreatorId || undefined,
     event: 'APPLICATION_CREATED',
     newStatus: 'SUBMITTED',
   });
