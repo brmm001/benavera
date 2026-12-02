@@ -161,6 +161,10 @@ export default function PainelModulosPage() {
                 >
                   {m.clinicEnabled ? 'Desativar' : 'Ativar'}
                 </button>
+              ) : !m.inPlan && !m.isCore ? (
+                <a href="/painel/assinatura" className="bv-btn soft sm" style={{ textDecoration: 'none' }}>
+                  Plano pago →
+                </a>
               ) : (
                 <span style={{ fontSize: '11px', color: '#94a3b8', fontWeight: '600' }}>
                   {m.isCore ? 'Essencial' : 'Controlado'}

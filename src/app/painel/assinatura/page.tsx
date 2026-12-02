@@ -706,7 +706,7 @@ export default function PainelAssinaturaPage() {
               Plano atual
             </div>
             <div style={{ fontSize: '20px', fontWeight: '800', color: '#1c1d4c', marginBottom: '6px' }}>
-              {subscription?.plan_name || 'Gratuito Completo'}
+              {subscription?.plan_name || 'Plano Gratuito'}
             </div>
             <div style={{ fontSize: '13px', color: '#64748b', display: 'flex', gap: '14px', flexWrap: 'wrap' }}>
               <span>

@@ -38,11 +38,15 @@ export async function withModuleGate(moduleId: string): Promise<
             </p>
             <div style={{ display: 'flex', justifyContent: 'center', gap: '10px', flexWrap: 'wrap' }}>
               <Link href="/dashboard" className="bv-btn ghost">Voltar ao Início</Link>
-              {mod?.canToggle && (
+              {mod && !mod.inPlan && !mod.isCore ? (
+                <Link href="/painel/assinatura" className="bv-btn">
+                  Ver planos e liberar acesso
+                </Link>
+              ) : mod?.canToggle ? (
                 <Link href="/painel/modulos" className="bv-btn">
                   <Sliders size={15} /> Gerenciar Módulos
                 </Link>
-              )}
+              ) : null}
             </div>
           </div>
         </div>

@@ -194,7 +194,7 @@ export async function buildClinicReport(
     volumeAprovado,
     repassesPagosValor,
     repassesPendentesValor,
-    planName: String(sub?.plan_name || 'Gratuito Completo'),
+    planName: String(sub?.plan_name || 'Plano Gratuito'),
     subscriptionStatus: String(sub?.status || 'EXEMPT'),
     nextBillingDate: sub?.current_period_end ? fmtDateBr(String(sub.current_period_end)) : null,
   };

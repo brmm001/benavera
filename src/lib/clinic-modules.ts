@@ -101,7 +101,7 @@ const DEFAULT_PREFS = (clinicId: string): ClinicPreferences => ({
     show_recovery: true,
     show_modules: true,
   },
-  quickActions: ['novo_financiamento', 'simulador', 'recuperacao', 'crm'],
+  quickActions: ['novo_financiamento'],
   notificationsConfig: { email: true, whatsapp: true },
 });
 
@@ -162,7 +162,7 @@ export async function resolveClinicEntitlements(
   const sub = subRows[0];
   const fallbackPlan = defaultPlanRows[0];
 
-  const planName = String(sub?.plan_name || fallbackPlan?.name || 'Gratuito Completo');
+  const planName = String(sub?.plan_name || fallbackPlan?.name || 'Plano Gratuito');
   const subscriptionStatus = String(sub?.status || 'EXEMPT');
   const billingCycle = String(sub?.billing_cycle || 'LIFETIME_FREE');
   const isExempt = sub ? Boolean(sub.is_exempt) : true;
