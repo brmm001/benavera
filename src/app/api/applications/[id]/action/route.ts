@@ -26,24 +26,6 @@ import {
 import { sql, type InternalDecision, type ApplicationStatus } from '@/lib/benavera-db';
 import { notifyApplicationStatusEmails } from '@/lib/email-reports';
 
-async function canAccessApplication(
-  applicationId: string,
-  role: string,
-  clinicId?: string | null
-): Promise<boolean> {
-  if (
-    role === 'BENAVERA_ADMIN' ||
-    role === 'BENAVERA_ANALYST' ||
-    role === 'BENAVERA_COMPLIANCE' ||
-    role === 'BENAVERA_FINANCEIRO'
-  ) {
-    return true;
-  }
-  if (!clinicId) return false;
-  const rows = await sql`SELECT clinic_id FROM applications WHERE id = ${applicationId} LIMIT 1`;
-  return Boolean(rows[0] && String(rows[0].clinic_id) === String(clinicId));
-}
-
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -220,10 +202,9 @@ export async function POST(
         return NextResponse.json({ success: true });
       }
 
-      // ── Konsiga: sincronizar status e capturar link de assinatura ─────────
+      // ── Konsiga: sincronizar status e capturar link de assinatura (apenas backoffice) ─
       case 'konsiga_sync_status': {
-        const allowed = await canAccessApplication(id, session.role, session.clinicId);
-        if (!allowed) {
+        if (!hasPermission(session.role, 'APPROVE_REJECT_INTERNAL')) {
           return NextResponse.json({ error: 'Sem permissão.' }, { status: 403 });
         }
         const result = await syncPartnerStatus(id, 'konsiga');
@@ -233,10 +214,9 @@ export async function POST(
         return NextResponse.json(result);
       }
 
-      // ── Konsiga: reenviar token SMS de confirmação ao paciente ────────────
+      // ── Konsiga: reenviar token SMS de confirmação ao paciente (apenas backoffice) ─
       case 'konsiga_send_sms': {
-        const allowed = await canAccessApplication(id, session.role, session.clinicId);
-        if (!allowed) {
+        if (!hasPermission(session.role, 'APPROVE_REJECT_INTERNAL')) {
           return NextResponse.json({ error: 'Sem permissão.' }, { status: 403 });
         }
         const ctx = await resolveKonsigaAttemptByApplication(id);
@@ -281,10 +261,9 @@ export async function POST(
         });
       }
 
-      // ── Konsiga: enviar Nota Fiscal / Recibo (Base64) para liberar repasse ─
+      // ── Konsiga: enviar Nota Fiscal / Recibo (Base64) para liberar repasse (apenas backoffice) ─
       case 'konsiga_upload_invoice': {
-        const allowed = await canAccessApplication(id, session.role, session.clinicId);
-        if (!allowed) {
+        if (!hasPermission(session.role, 'APPROVE_REJECT_INTERNAL')) {
           return NextResponse.json({ error: 'Sem permissão.' }, { status: 403 });
         }
         const { nfBase64, fileName } = body as { nfBase64?: string; fileName?: string };

@@ -3,7 +3,6 @@
 
 import { useState, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import KonsigaOperationalPanel from '@/components/partners/KonsigaOperationalPanel';
 import Stage2CreditForm from '@/components/financiamentos/Stage2CreditForm';
 import Stage2SummaryCard from '@/components/financiamentos/Stage2SummaryCard';
 import { getStageBadgeInfo } from '@/lib/financing-fields';
@@ -175,16 +174,8 @@ export default function FinanciamentoDetailPage() {
   const app = data.application;
   const proposals = data.proposals || [];
   const events = data.events || [];
-  const attempts = data.attempts || [];
   const st = STATUS_CONFIG[app.status] || { label: app.status, color: '#64748b', bg: '#f1f5f9' };
   const hasOffers = app.status === 'OFFERS_AVAILABLE' || proposals.length > 0;
-  const selectedKonsigaProposal = proposals.find(
-    (p: any) => p.selecionada && p.partner_api_slug === 'konsiga'
-  );
-  const konsigaAttempt = attempts.find(
-    (a: any) => a.partner_api_slug === 'konsiga' && a.external_transaction_id
-  );
-  const konsigaSigningUrl = selectedKonsigaProposal?.url_externa || app.contract_url || null;
   const elapsed = timeSince(app.created_at);
   const elapsedMins = Math.floor((Date.now() - new Date(app.created_at).getTime()) / 60000);
   const isOverSLA = elapsedMins > 15 && !['APPROVED', 'CONTRACT_SIGNED', 'PAYOUT_SCHEDULED', 'PAYOUT_COMPLETED', 'TREATMENT_RELEASED', 'DECLINED', 'CANCELLED', 'EXPIRED'].includes(app.status);
@@ -415,14 +406,16 @@ export default function FinanciamentoDetailPage() {
               </p>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                {proposals.map((p: any) => (
+                {proposals.map((p: any, idx: number) => (
                   <div key={p.id} style={{
                     border: '1.5px solid #e0eaff', borderRadius: '12px', padding: '20px',
                     background: p.selecionada ? '#f0fdf4' : 'white',
                     borderColor: p.selecionada ? '#bbf7d0' : '#e0eaff',
                   }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '12px' }}>
-                      <p style={{ margin: 0, fontSize: '14px', fontWeight: '700', color: '#4040ca' }}>{p.partner_nome}</p>
+                      <p style={{ margin: 0, fontSize: '14px', fontWeight: '700', color: '#4040ca' }}>
+                        {proposals.length > 1 ? `Opção ${idx + 1} · Benavera` : 'Financiamento Benavera'}
+                      </p>
                       {p.selecionada && <span style={{ fontSize: '12px', fontWeight: '700', color: '#059669', background: '#dcfce7', padding: '2px 8px', borderRadius: '20px' }}>✓ Escolhida</span>}
                     </div>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px' }}>
@@ -525,17 +518,6 @@ export default function FinanciamentoDetailPage() {
               </div>
             ))}
           </div>
-
-          {konsigaAttempt && konsigaAttempt.external_transaction_id && (
-            <KonsigaOperationalPanel
-              applicationId={String(id)}
-              transactionId={String(konsigaAttempt.external_transaction_id)}
-              externalStatus={konsigaAttempt.external_status}
-              externalStep={konsigaAttempt.external_step}
-              signingUrl={konsigaSigningUrl}
-              onUpdated={loadData}
-            />
-          )}
 
           {app.status === 'INTERNAL_REVIEW' && (
             <div style={{ background: '#fffbeb', borderRadius: '14px', padding: '20px', border: '1px solid #fde68a' }}>

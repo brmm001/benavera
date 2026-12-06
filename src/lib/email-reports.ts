@@ -899,7 +899,10 @@ export async function notifyPayoutEmails(payoutId: string, status: 'SCHEDULED' |
           clinicName: String(py.clinic_name || 'Clínica'),
           protocol: String(py.protocol || payoutId.slice(0, 8)),
           patientName: String(py.patient_name || 'Paciente'),
-          partnerName: py.partner_name ? String(py.partner_name) : null,
+          partnerName:
+            py.partner_name && !/konsiga|parcelex/i.test(String(py.partner_name))
+              ? String(py.partner_name)
+              : null,
           valorBruto: Number(py.valor_financiado ?? py.valor_tratamento ?? 0),
           taxaBenavera: Number(py.taxa_benavera ?? 0),
           valorLiquido: Number(py.valor_liquido_clinica ?? py.valor_financiado ?? 0),

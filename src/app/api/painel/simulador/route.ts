@@ -9,12 +9,11 @@ export async function GET() {
   const g = await requireClinicModule('simulador');
   if (!g.ok) return g.response;
 
-  const [partners, saved, config] = await Promise.all([
-    sql`SELECT id, nome, ticket_minimo, ticket_maximo, prazo_maximo, comissao_benavera_percent FROM financial_partners WHERE ativo = TRUE ORDER BY prioridade ASC`,
+  const [saved, config] = await Promise.all([
     sql`SELECT * FROM clinic_saved_simulations WHERE clinic_id = ${g.ctx.clinicId}::uuid ORDER BY created_at DESC LIMIT 30`,
     getSimulatorConfig().catch(() => null),
   ]);
-  return NextResponse.json({ success: true, partners, saved, config });
+  return NextResponse.json({ success: true, saved, config });
 }
 
 export async function POST(request: NextRequest) {

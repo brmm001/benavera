@@ -2,15 +2,6 @@
 import { useEffect, useState } from 'react';
 import { Calculator, Save, Copy, Check } from 'lucide-react';
 
-interface Partner {
-  id: string;
-  nome: string;
-  ticket_minimo: number;
-  ticket_maximo: number;
-  prazo_maximo: number;
-  comissao_benavera_percent: number;
-}
-
 interface SavedSim {
   id: string;
   patient_name: string | null;
@@ -24,7 +15,6 @@ interface SavedSim {
 const brl = (v: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v || 0);
 
 export function SimuladorPainelClient() {
-  const [partners, setPartners] = useState<Partner[]>([]);
   const [saved, setSaved] = useState<SavedSim[]>([]);
   const [valor, setValor] = useState(8000);
   const [parcelas, setParcelas] = useState(18);
@@ -38,7 +28,6 @@ export function SimuladorPainelClient() {
     const res = await fetch('/api/painel/simulador');
     const data = await res.json();
     if (res.ok) {
-      setPartners(data.partners || []);
       setSaved(data.saved || []);
     }
   }
@@ -125,20 +114,8 @@ export function SimuladorPainelClient() {
           </div>
 
           <div style={{ borderTop: '1px solid rgba(255,255,255,0.12)', paddingTop: '14px', fontSize: '12px', color: '#cbd5e1', lineHeight: 1.6 }}>
-            ⚠️ <strong>Aviso importante:</strong> esta simulação é apenas estimativa ilustrativa e <strong>não representa oferta real nem garantia de aprovação</strong>. Taxas, CET e aprovação dependem da análise do parceiro financeiro.
+            ⚠️ <strong>Aviso importante:</strong> esta simulação é apenas estimativa ilustrativa e <strong>não representa oferta real nem garantia de aprovação</strong>. Taxas, CET e aprovação dependem da análise de crédito.
           </div>
-
-          {partners.length > 0 && (
-            <div style={{ marginTop: '16px', borderTop: '1px solid rgba(255,255,255,0.12)', paddingTop: '12px' }}>
-              <div style={{ fontSize: '11px', fontWeight: '700', color: '#a5b4fc', marginBottom: '6px' }}>Parceiros habilitados na plataforma</div>
-              {partners.map((p) => (
-                <div key={p.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', padding: '4px 0', color: '#e2e8f0' }}>
-                  <span>{p.nome}</span>
-                  <span>{brl(Number(p.ticket_minimo))} – {brl(Number(p.ticket_maximo))} (até {p.prazo_maximo}x)</span>
-                </div>
-              ))}
-            </div>
-          )}
         </div>
       </div>
 

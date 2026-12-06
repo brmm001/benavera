@@ -30,12 +30,11 @@ export async function GET(request: NextRequest) {
       `;
     } else {
       rows = await sql`
-        SELECT py.*, a.protocol, p.nome as patient_nome, c.nome_fantasia as clinic_nome, fp.nome as partner_nome
+        SELECT py.*, a.protocol, p.nome as patient_nome, c.nome_fantasia as clinic_nome
         FROM payouts py
         LEFT JOIN applications a ON a.id = py.application_id
         LEFT JOIN patients p ON p.id = a.patient_id
         LEFT JOIN clinics c ON c.id = py.clinic_id
-        LEFT JOIN financial_partners fp ON fp.id = py.partner_id
         WHERE py.clinic_id = ${clinicId}
         ORDER BY py.created_at DESC LIMIT 50
       `;
@@ -43,6 +42,8 @@ export async function GET(request: NextRequest) {
 
     const payouts = rows.map((r: any) => ({
       ...r,
+      partner_id: isBenaveraStaff ? r.partner_id : null,
+      partner_nome: isBenaveraStaff ? r.partner_nome : 'Benavera',
       valor_bruto: Number(r.valor_financiado ?? r.valor_tratamento ?? 0),
       taxa_benavera: Number(r.taxa_benavera ?? 0),
       valor_liquido: Number(r.valor_liquido_clinica ?? r.valor_financiado ?? 0),

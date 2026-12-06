@@ -6,7 +6,6 @@ interface Payout {
   id: string;
   protocol: string;
   patient_nome: string;
-  partner_nome: string;
   valor_bruto: number;
   valor_financiado?: number;
   taxa_benavera: number;
@@ -127,7 +126,6 @@ export default function RepassesPage() {
               <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontWeight: '600', fontSize: '12px', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
                 <th style={{ padding: '14px 20px' }}>Protocolo</th>
                 <th style={{ padding: '14px 20px' }}>Paciente</th>
-                <th style={{ padding: '14px 20px' }}>Parceiro</th>
                 <th style={{ padding: '14px 20px' }}>Valor Bruto</th>
                 <th style={{ padding: '14px 20px' }}>Taxa</th>
                 <th style={{ padding: '14px 20px' }}>Valor Líquido</th>
@@ -146,9 +144,6 @@ export default function RepassesPage() {
                     </td>
                     <td style={{ padding: '16px 20px', fontWeight: '600', color: '#0f172a' }}>
                       {p.patient_nome || '—'}
-                    </td>
-                    <td style={{ padding: '16px 20px', color: '#475569' }}>
-                      {p.partner_nome || 'Benavera'}
                     </td>
                     <td style={{ padding: '16px 20px', color: '#64748b' }}>
                       {formatCurrency(p.valor_bruto ?? p.valor_financiado)}

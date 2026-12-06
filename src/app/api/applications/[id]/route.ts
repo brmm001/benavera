@@ -141,12 +141,38 @@ export async function GET(
       }
     }
 
+    const safeProposals = staff
+      ? proposals
+      : proposals.map((pr: any) => ({
+          ...pr,
+          partner_id: null,
+          partner_nome: 'Benavera',
+          partner_api_slug: null,
+        }));
+
+    const safeEvents = staff
+      ? events
+      : events
+          .filter((evt: any) => {
+            const name = String(evt.event || '').toLowerCase();
+            if (name.includes('konsiga') || name.includes('parcelex')) return false;
+            const metaPartner = String((evt.metadata as any)?.partner || '').toLowerCase();
+            if (metaPartner === 'konsiga' || metaPartner === 'parcelex') return false;
+            return true;
+          })
+          .map((evt: any) => ({
+            ...evt,
+            metadata: null,
+          }));
+
+    const safeAttempts = staff ? attempts : [];
+
     return NextResponse.json(
       {
         application: app,
-        proposals,
-        events,
-        attempts,
+        proposals: safeProposals,
+        events: safeEvents,
+        attempts: safeAttempts,
         documents,
         consent: consentRows[0] || null,
       },
