@@ -258,8 +258,10 @@ export async function sendAnalystAlertEmail(opts: {
   entityName: string;
   entityUrl?: string;
   details?: string;
+  dedupeKey?: string | null;
+  metadata?: Record<string, unknown>;
 }): Promise<EmailDispatchResult> {
-  const { to, analystName, alertType, entityName, entityUrl, details } = opts;
+  const { to, analystName, alertType, entityName, entityUrl, details, dedupeKey, metadata } = opts;
   const ALERT_CONFIG = {
     followup_overdue: { title: 'Follow-up Atrasado', emoji: '⏰', color: '#d97706', msg: `O follow-up com ${entityName} está atrasado.` },
     new_application: { title: 'Nova Solicitação', emoji: '📥', color: '#4040ca', msg: `Nova solicitação de financiamento recebida de ${entityName}.` },
@@ -286,6 +288,188 @@ export async function sendAnalystAlertEmail(opts: {
     template: `analyst_alert_${alertType}`,
     subject: `${cfg.emoji} ${cfg.title} — ${entityName}`,
     html: baseLayout(content, cfg.msg),
+    dedupeKey: dedupeKey || null,
+    metadata,
+  });
+}
+
+function maskCpfForAlert(raw?: string | null): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length === 11) {
+    return `***.${digits.slice(3, 6)}.${digits.slice(6, 9)}-**`;
+  }
+  if (digits.length === 14) {
+    return `**.${digits.slice(2, 5)}.${digits.slice(5, 8)}/****-**`;
+  }
+  return 'Não informado';
+}
+
+function fmtDateTimeBrt(dateLike?: string | Date | null): string {
+  const d = !dateLike ? new Date() : typeof dateLike === 'string' ? new Date(dateLike) : dateLike;
+  if (Number.isNaN(d.getTime())) return 'Agora';
+  try {
+    return new Intl.DateTimeFormat('pt-BR', {
+      timeZone: 'America/Sao_Paulo',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(d) + ' (Horário de Brasília)';
+  } catch {
+    return d.toLocaleString('pt-BR');
+  }
+}
+
+export interface NewFinancingAdminAlertData {
+  applicationId: string;
+  protocol: string;
+  clinicName: string;
+  clinicCityState?: string | null;
+  clinicContact?: string | null;
+  patientName: string;
+  patientCpf?: string | null;
+  patientPhone?: string | null;
+  patientEmail?: string | null;
+  categoria?: string | null;
+  procedimento: string;
+  valorTratamento: number;
+  entrada: number;
+  valorFinanciado: number;
+  status?: string | null;
+  origin?: string | null;
+  createdByName?: string | null;
+  createdAt?: string | Date | null;
+  adminUrl?: string;
+}
+
+export function buildNewFinancingAdminAlertEmail(opts: NewFinancingAdminAlertData): {
+  subject: string;
+  html: string;
+  preheader: string;
+} {
+  const base = getBaseUrl();
+  const detailUrl = safeHref(opts.adminUrl, `/admin/solicitacoes/${opts.applicationId}`);
+  const queueUrl = safeHref(`${base}/admin/fila`, '/admin/fila');
+
+  const originLabel =
+    opts.origin === 'CLIENT_LINK'
+      ? 'Link de autopreenchimento do cliente (/preencher)'
+      : opts.origin === 'CLINIC_PANEL'
+        ? 'Painel da clínica (/novo-financiamento)'
+        : opts.origin || 'Plataforma Benavera';
+
+  const valorFmt = fmtBrlEmail(opts.valorFinanciado);
+  const tratamentoFmt = fmtBrlEmail(opts.valorTratamento);
+  const entradaFmt = fmtBrlEmail(opts.entrada);
+  const dateLabel = fmtDateTimeBrt(opts.createdAt);
+
+  const detailRows: Array<[string, string]> = [
+    ['Clínica', [opts.clinicName, opts.clinicCityState].filter(Boolean).join(' • ')],
+    ...(opts.clinicContact ? [['Contato da Clínica', opts.clinicContact] as [string, string]] : []),
+    ['Paciente', opts.patientName],
+    ['Documento (CPF)', maskCpfForAlert(opts.patientCpf)],
+    ...(opts.patientPhone ? [['WhatsApp / Celular', opts.patientPhone] as [string, string]] : []),
+    ...(opts.patientEmail ? [['E-mail do Paciente', opts.patientEmail] as [string, string]] : []),
+    ['Procedimento', [opts.procedimento, opts.categoria ? `(${opts.categoria})` : null].filter(Boolean).join(' ')],
+    ['Origem da Solicitação', originLabel],
+    ...(opts.createdByName ? [['Enviado por', opts.createdByName] as [string, string]] : []),
+    ['Status Atual', opts.status || 'SUBMITTED'],
+    ['Data / Hora', dateLabel],
+  ];
+
+  const rowsHtml = detailRows
+    .map(
+      ([label, val]) => `
+        <tr>
+          <td style="padding:9px 12px;border-bottom:1px solid #e2e8f0;font-size:12px;font-weight:700;color:#64748b;width:36%;vertical-align:top;">
+            ${escapeHtml(label)}
+          </td>
+          <td style="padding:9px 12px;border-bottom:1px solid #e2e8f0;font-size:13px;font-weight:600;color:#0f172a;vertical-align:top;">
+            ${escapeHtml(val)}
+          </td>
+        </tr>`
+    )
+    .join('');
+
+  const content = `
+    <div style="border-top:5px solid #4040ca;padding:34px 36px;">
+      <div style="display:inline-block;background:#eef2ff;color:#4040ca;font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.6px;padding:5px 10px;border-radius:999px;margin-bottom:12px;">
+        🚨 Alerta Instantâneo de Novo Financiamento
+      </div>
+      <h1 style="font-size:22px;font-weight:900;color:#0f172a;margin:0 0 6px;">
+        Novo financiamento sendo realizado!
+      </h1>
+      <p style="font-size:14px;color:#475569;line-height:1.6;margin:0 0 18px;">
+        A clínica <strong>${escapeHtml(opts.clinicName)}</strong> acabou de registrar uma nova solicitação de financiamento para <strong>${escapeHtml(opts.patientName)}</strong>.
+      </p>
+
+      ${kpiGridHtml([
+        { label: 'Valor Financiado', value: valorFmt, accent: '#4040ca' },
+        { label: 'Protocolo', value: opts.protocol, accent: '#0f172a' },
+        { label: 'Valor do Tratamento', value: tratamentoFmt },
+        { label: 'Entrada', value: entradaFmt },
+      ])}
+
+      <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="border-collapse:collapse;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;margin-top:8px;">
+        <tbody>
+          ${rowsHtml}
+        </tbody>
+      </table>
+
+      <div style="margin-top:22px;">
+        <a href="${detailUrl}" style="display:inline-block;background:#4040ca;color:#ffffff;font-weight:700;font-size:14px;padding:13px 26px;border-radius:10px;text-decoration:none;margin-right:10px;">
+          Abrir Solicitação no Admin →
+        </a>
+        <a href="${queueUrl}" style="display:inline-block;background:#f1f5f9;color:#1e293b;font-weight:700;font-size:13px;padding:13px 18px;border-radius:10px;text-decoration:none;border:1px solid #cbd5e1;">
+          Ver Fila de Análise
+        </a>
+      </div>
+    </div>
+  `;
+
+  const subject = `🚨 Novo Financiamento (${valorFmt}) — ${opts.clinicName} • ${opts.patientName} [${opts.protocol}]`;
+  const preheader = `Protocolo ${opts.protocol} • ${opts.clinicName} • ${opts.patientName} • ${valorFmt}`;
+
+  return {
+    subject,
+    preheader,
+    html: baseLayout(content, preheader, 'Alerta prioritário automático da operação de crédito Benavera.'),
+  };
+}
+
+export async function sendNewFinancingAdminAlertEmail(
+  opts: NewFinancingAdminAlertData & {
+    to: string;
+    recipientName?: string;
+    dedupeKey?: string | null;
+    metadata?: Record<string, unknown>;
+  }
+): Promise<EmailDispatchResult> {
+  const to = opts.to.trim().toLowerCase();
+  const built = buildNewFinancingAdminAlertEmail(opts);
+  const dedupeKey = opts.dedupeKey !== undefined ? opts.dedupeKey : `admin_new_financing:${opts.applicationId}:${to}`;
+
+  return dispatchEmail({
+    to,
+    recipientName: opts.recipientName || 'Diretoria Benavera',
+    recipientType: 'ADMIN',
+    category: 'ALERT',
+    template: 'admin_new_financing',
+    subject: built.subject,
+    html: built.html,
+    dedupeKey,
+    maxAttempts: 3,
+    enableVerifiedSenderFallback: true,
+    metadata: {
+      application_id: opts.applicationId,
+      protocol: opts.protocol,
+      clinic_name: opts.clinicName,
+      patient_name: opts.patientName,
+      valor_financiado: opts.valorFinanciado,
+      origin: opts.origin || 'CLINIC_PANEL',
+      ...(opts.metadata || {}),
+    },
   });
 }
 

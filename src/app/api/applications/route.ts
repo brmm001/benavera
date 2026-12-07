@@ -1,8 +1,9 @@
 // app/api/applications/route.ts
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse, after } from 'next/server';
 import { getSession, isBenaveraStaff } from '@/lib/auth';
 import { sql } from '@/lib/benavera-db';
 import { createApplication, NewApplicationsBlockedError } from '@/lib/application-service';
+import { reconcilePendingNewFinancingAlertsThrottled } from '@/lib/email-reports';
 import { maskCpfCnpj } from '@/lib/financing-fields';
 
 function maskCpfIfNeeded(cpf: unknown): string {
@@ -193,6 +194,11 @@ export async function POST(request: NextRequest) {
       entrada: Number(entrada) || 0,
       createdByUserId: session.userId,
       consentIp: ip,
+      origin: 'CLINIC_PANEL',
+    });
+
+    after(async () => {
+      await reconcilePendingNewFinancingAlertsThrottled();
     });
 
     return NextResponse.json({ success: true, ...result }, { status: 201 });

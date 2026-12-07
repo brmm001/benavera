@@ -2,6 +2,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { safeEqual } from '@/lib/secrets';
 import { runSubscriptionLifecycleSweep } from '@/lib/billing-service';
+import { reconcilePendingNewFinancingAlerts } from '@/lib/email-reports';
 
 function isAuthorized(request: NextRequest): boolean {
   const secret = (process.env.CRON_SECRET || '').trim();
@@ -17,7 +18,17 @@ async function handle(request: NextRequest) {
   }
   try {
     const result = await runSubscriptionLifecycleSweep();
-    return NextResponse.json({ success: true, ...result }, { headers: { 'Cache-Control': 'no-store' } });
+    const financingAlertReconciliation = await reconcilePendingNewFinancingAlerts({
+      lookbackHours: 48,
+      minRetryCooldownMinutes: 0,
+    }).catch(err => {
+      console.warn('[Cron Subscriptions] Reconciliação de alertas falhou:', err);
+      return null;
+    });
+    return NextResponse.json(
+      { success: true, ...result, financingAlertReconciliation },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
   } catch (err) {
     console.error('[Cron Subscriptions]', err);
     return NextResponse.json({ error: 'Erro na rotina de assinaturas.' }, { status: 500 });

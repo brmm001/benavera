@@ -4,7 +4,7 @@
 import { sql } from './benavera-db';
 import type { ApplicationStatus, InternalDecision } from './benavera-db';
 import { isBenaveraStaff, type SessionPayload } from './auth';
-import { notifyApplicationStatusEmails } from './email-reports';
+import { notifyApplicationStatusEmails, notifyNewFinancingAdminAlerts } from './email-reports';
 import {
   validateStage2ComplementaryPayload,
   type Stage2FinancingData,
@@ -90,6 +90,7 @@ export async function createApplication(data: {
   entrada: number;
   createdByUserId?: string | null;
   consentIp?: string;
+  origin?: 'CLINIC_PANEL' | 'CLIENT_LINK' | 'API';
 }): Promise<{ id: string; protocol: string }> {
   // Defesa em profundidade: impedir criação de novos financiamentos para clínicas bloqueadas, inativas ou inadimplentes
   const clinicCheck = await sql`
@@ -174,8 +175,19 @@ export async function createApplication(data: {
   // Iniciar pré-análise automaticamente (sandbox/simulado)
   await startPreAnalysis(String(app.id), data.clinicId, valorFinanciado, data.categoria);
 
-  // Disparar e-mail de confirmação para paciente e alerta para equipe Benavera
-  await notifyApplicationStatusEmails(String(app.id), 'SUBMITTED', { notifyAdminNew: true }).catch(() => {});
+  // 1) Prioridade máxima: disparar alerta garantido para diretoria (rhuangumbi@gmail.com + admins)
+  // Executa ANTES do e-mail do paciente para nunca disputar limite de taxa (2 req/s) no Resend.
+  await notifyNewFinancingAdminAlerts(String(app.id), {
+    origin: data.origin || 'CLINIC_PANEL',
+    source: 'realtime',
+  }).catch(err => {
+    console.error('[createApplication] Falha crítica ao disparar alerta de novo financiamento:', err);
+  });
+
+  // 2) Disparar e-mail de confirmação para o paciente (sem duplicar alerta admin)
+  await notifyApplicationStatusEmails(String(app.id), 'SUBMITTED', { notifyAdminNew: false }).catch(err => {
+    console.warn('[createApplication] Falha ao disparar e-mail de confirmação ao paciente:', err);
+  });
 
   return { id: String(app.id), protocol: finalProtocol };
 }

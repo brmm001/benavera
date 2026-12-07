@@ -1,7 +1,7 @@
 // src/app/api/preencher/[token]/route.ts
 // API pública (tokenizada) para o próprio cliente preencher o financiamento (Etapa 1 ou Etapa 2)
 
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse, after } from 'next/server';
 import { sql } from '@/lib/benavera-db';
 import {
   createApplication,
@@ -9,6 +9,7 @@ import {
   logEvent,
   NewApplicationsBlockedError,
 } from '@/lib/application-service';
+import { reconcilePendingNewFinancingAlertsThrottled } from '@/lib/email-reports';
 import {
   isValidClientLinkToken,
   validateStage2ExtraOnlyPayload,
@@ -336,6 +337,11 @@ export async function POST(
         entrada,
         createdByUserId: row.created_by_user_id ? String(row.created_by_user_id) : null,
         consentIp: ip,
+        origin: 'CLIENT_LINK',
+      });
+
+      after(async () => {
+        await reconcilePendingNewFinancingAlertsThrottled();
       });
 
       await sql`

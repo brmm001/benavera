@@ -48,6 +48,9 @@ interface EmailsPayload {
   config: {
     resendConfigured: boolean;
     fromEmail: string;
+    fallbackFromEmail?: string;
+    guaranteedFinancingAlertEmails?: string[];
+    domainVerificationIssue?: boolean;
     webhookConfigured: boolean;
   };
   settings: EmailSettings;
@@ -263,6 +266,58 @@ export default function AdminEmailsPage() {
     }
   }
 
+  async function handleTestFinancingAlert() {
+    setBusyAction('test_financing_alert');
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/admin/emails/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'test_financing_alert' }),
+      });
+      const d = await res.json();
+      if (res.ok && d.success) {
+        const usedFallback = d.result?.usedFallbackSender ? ` (via fallback ${d.result.fromUsed})` : '';
+        setFeedback({
+          type: 'ok',
+          text: d.result?.simulated
+            ? `Alerta de teste simulado para ${d.targetEmail}.`
+            : `Alerta de novo financiamento enviado para ${d.targetEmail}${usedFallback}!`,
+        });
+        load();
+      } else {
+        setFeedback({ type: 'err', text: d.result?.error || d.error || 'Falha ao enviar alerta de teste.' });
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleReconcileFinancingAlerts() {
+    setBusyAction('reconcile_financing_alerts');
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/admin/emails/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'reconcile_financing_alerts', lookbackHours: 48 }),
+      });
+      const d = await res.json();
+      if (res.ok && d.success) {
+        const s = d.summary || {};
+        setFeedback({
+          type: 'ok',
+          text: `Reconciliação concluída: ${s.scanned || 0} financiamentos checados • ${s.sent || 0} enviados • ${s.skippedAlreadyDelivered || 0} já entregues • ${s.failed || 0} falhas.`,
+        });
+        load();
+      } else {
+        setFeedback({ type: 'err', text: d.error || 'Falha ao reconciliar alertas.' });
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
   async function handleResend(logId: string) {
     setBusyAction(`resend:${logId}`);
     setFeedback(null);
@@ -337,6 +392,12 @@ export default function AdminEmailsPage() {
       {feedback && (
         <div style={{ marginBottom: '18px', padding: '12px 16px', borderRadius: '10px', fontSize: '13px', fontWeight: '600', background: feedback.type === 'ok' ? '#ecfdf5' : '#fef2f2', color: feedback.type === 'ok' ? '#065f46' : '#991b1b', border: `1px solid ${feedback.type === 'ok' ? '#a7f3d0' : '#fecaca'}` }}>
           {feedback.text}
+        </div>
+      )}
+
+      {data?.config.domainVerificationIssue && (
+        <div style={{ marginBottom: '18px', padding: '14px 18px', borderRadius: '10px', fontSize: '13px', lineHeight: 1.55, background: '#fffbeb', color: '#92400e', border: '1px solid #fcd34d' }}>
+          <strong>Atenção — Domínio remetente não verificado no Resend:</strong> envios recentes com <code>{data.config.fromEmail}</code> foram rejeitados pelo Resend porque o domínio ainda não foi verificado em <code>resend.com/domains</code>. O sistema ativa automaticamente o remetente verificado de contingência (<code>{data.config.fallbackFromEmail || 'onboarding@resend.dev'}</code>) para entregas ao titular da conta Resend, mas verifique o domínio <code>benavera.com.br</code> no Resend para liberar 100% dos envios externos (clínicas e pacientes).
         </div>
       )}
 
@@ -506,6 +567,35 @@ export default function AdminEmailsPage() {
                 {busyAction === 'test' ? 'Enviando teste...' : 'Enviar E-mail de Teste'}
               </button>
             </form>
+
+            {/* Card: Alertas de Novo Financiamento (Sistema Infalível) */}
+            <div style={{ background: '#fff', borderRadius: '12px', border: '1px solid #c7d7fe', padding: '20px' }}>
+              <h2 style={{ margin: '0 0 8px', fontSize: '15px', fontWeight: '800', color: '#1e1b4b' }}>
+                🚨 Alertas de Novo Financiamento (Garantido)
+              </h2>
+              <p style={{ margin: '0 0 10px', fontSize: '12px', color: '#475569', lineHeight: 1.55 }}>
+                Destinatários ativos: <strong>{(data?.config.guaranteedFinancingAlertEmails || []).join(', ') || '—'}</strong>.<br />
+                Retentativas automáticas (backoff + idempotência), fallback automático de remetente verificado e reconciliação contínua nas últimas 48h.
+              </p>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={handleTestFinancingAlert}
+                  disabled={busyAction !== null}
+                  style={{ flex: '1 1 180px', padding: '9px 12px', borderRadius: '8px', border: 'none', background: '#4040ca', color: '#fff', fontSize: '12px', fontWeight: '700', cursor: 'pointer' }}
+                >
+                  {busyAction === 'test_financing_alert' ? 'Enviando...' : '🚨 Testar Alerta Agora'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleReconcileFinancingAlerts}
+                  disabled={busyAction !== null}
+                  style={{ flex: '1 1 180px', padding: '9px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', background: '#f8fafc', color: '#0f172a', fontSize: '12px', fontWeight: '700', cursor: 'pointer' }}
+                >
+                  {busyAction === 'reconcile_financing_alerts' ? 'Reconciliando...' : '🔄 Reconciliar Pendentes (48h)'}
+                </button>
+              </div>
+            </div>
 
             {/* Card: Acionar Cron manual */}
             <div style={{ background: '#fff', borderRadius: '12px', border: '1px solid #e2e8f0', padding: '20px' }}>

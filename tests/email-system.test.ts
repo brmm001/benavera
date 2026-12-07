@@ -4,14 +4,21 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { verifyResendSvixSignature } from '../src/lib/email-engine';
-import { getPeriodWindow } from '../src/lib/email-reports';
+import {
+  deliverWithResilience,
+  GUARANTEED_NEW_FINANCING_ALERT_EMAIL,
+  isDomainNotVerifiedError,
+  isRetryableEmailError,
+  verifyResendSvixSignature,
+} from '../src/lib/email-engine';
+import { buildNewFinancingDedupeKey, getPeriodWindow } from '../src/lib/email-reports';
 import {
   buildAdminDailyExecutiveEmail,
   buildAtendentePeriodicReportEmail,
   buildClinicBillingReminderEmail,
   buildClinicPayoutEmail,
   buildClinicPeriodicReportEmail,
+  buildNewFinancingAdminAlertEmail,
   buildPatientFinancingEmail,
   buildRepresentantePeriodicReportEmail,
 } from '../src/lib/email';
@@ -203,5 +210,148 @@ describe('Sistema de E-mails Resend — Svix Webhook, Períodos e Templates', ()
     });
     assert.ok(exec.subject.includes('4.500,00'));
     assert.ok(exec.html.includes('12.000,00'));
+  });
+
+  it('alerta de novo financiamento: garante destinatário principal, mascara CPF, escapa XSS e aponta direto para a solicitação', () => {
+    assert.equal(GUARANTEED_NEW_FINANCING_ALERT_EMAIL, 'rhuangumbi@gmail.com');
+    assert.equal(
+      buildNewFinancingDedupeKey('app-123', '  RHUANGUMBI@GMAIL.COM  '),
+      'admin_new_financing:app-123:rhuangumbi@gmail.com'
+    );
+
+    const built = buildNewFinancingAdminAlertEmail({
+      applicationId: '99b03dbc-645c-4c64-a93f-c7cecb6619b0',
+      protocol: 'BEN-2026-572632',
+      clinicName: 'Clínica <script>alert(1)</script> Sorriso',
+      clinicCityState: 'São Paulo/SP',
+      clinicContact: '(11) 98888-7777',
+      patientName: 'Maria <img src=x onerror=alert(1)> Oliveira',
+      patientCpf: '123.456.789-01',
+      patientPhone: '(11) 97777-6666',
+      patientEmail: 'maria@exemplo.com',
+      categoria: 'Odontologia',
+      procedimento: 'Protocolo sobre Implantes',
+      valorTratamento: 16000,
+      entrada: 1600,
+      valorFinanciado: 14400,
+      status: 'INTERNAL_REVIEW',
+      origin: 'CLIENT_LINK',
+      createdAt: '2026-12-07T17:00:00Z',
+    });
+
+    assert.ok(built.subject.includes('14.400,00'));
+    assert.ok(built.subject.includes('BEN-2026-572632'));
+    assert.ok(!built.html.includes('<script>'));
+    assert.ok(!built.html.includes('<img src=x'));
+    assert.ok(built.html.includes('/admin/solicitacoes/99b03dbc-645c-4c64-a93f-c7cecb6619b0'));
+    assert.ok(built.html.includes('***.456.789-**'));
+    assert.ok(!built.html.includes('12345678901'));
+    assert.ok(!built.html.includes('123.456.789-01'));
+    assert.ok(built.html.includes('Link de autopreenchimento do cliente'));
+  });
+
+  it('deliverWithResilience: retenta erros transitórios (429/503) com backoff e mesma Idempotency-Key', async () => {
+    const calls: Array<{ from: string; idempotencyKey?: string; attempt: number }> = [];
+    const sleeps: number[] = [];
+
+    const res = await deliverWithResilience({
+      primaryFrom: 'Benavera <noreply@benavera.com.br>',
+      fallbackFrom: 'Benavera Alertas <onboarding@resend.dev>',
+      maxAttempts: 3,
+      baseDelayMs: 500,
+      idempotencyKey: 'admin_new_financing:app-1:rhuangumbi@gmail.com',
+      sleep: async ms => { sleeps.push(ms); },
+      sendOnce: async req => {
+        calls.push(req);
+        if (req.attempt === 1) {
+          return { statusCode: 429, errorName: 'rate_limit_exceeded', error: 'Too many requests', retryAfterMs: 900 };
+        }
+        if (req.attempt === 2) {
+          return { statusCode: 503, error: 'Service temporarily unavailable' };
+        }
+        return { id: 're_success_3', statusCode: 200 };
+      },
+    });
+
+    assert.equal(res.id, 're_success_3');
+    assert.equal(res.error, undefined);
+    assert.equal(res.attempts, 3);
+    assert.equal(res.provider, 'resend');
+    assert.equal(res.usedFallbackSender, false);
+    assert.deepEqual(sleeps, [900, 1000]);
+    assert.equal(calls.length, 3);
+    assert.equal(calls[0].idempotencyKey, calls[1].idempotencyKey);
+    assert.equal(calls[1].idempotencyKey, calls[2].idempotencyKey);
+  });
+
+  it('deliverWithResilience: não desperdiça retentativas em erro permanente 422', async () => {
+    let count = 0;
+    const sleeps: number[] = [];
+
+    const res = await deliverWithResilience({
+      primaryFrom: 'Benavera <noreply@benavera.com.br>',
+      fallbackFrom: 'Benavera Alertas <onboarding@resend.dev>',
+      maxAttempts: 3,
+      sleep: async ms => { sleeps.push(ms); },
+      sendOnce: async () => {
+        count++;
+        return { statusCode: 422, errorName: 'validation_error', error: 'Invalid to address' };
+      },
+    });
+
+    assert.equal(count, 1);
+    assert.equal(sleeps.length, 0);
+    assert.equal(res.attempts, 1);
+    assert.ok(res.error?.includes('Invalid to address'));
+  });
+
+  it('deliverWithResilience: faz fallback automático para onboarding@resend.dev quando domínio não está verificado (com chave isolada)', async () => {
+    const calls: Array<{ from: string; idempotencyKey?: string }> = [];
+
+    const res = await deliverWithResilience({
+      primaryFrom: 'Benavera <noreply@benavera.com.br>',
+      fallbackFrom: 'Benavera Alertas <onboarding@resend.dev>',
+      maxAttempts: 3,
+      idempotencyKey: 'admin_new_financing:app-42:rhuangumbi@gmail.com',
+      sleep: async () => {},
+      sendOnce: async req => {
+        calls.push({ from: req.from, idempotencyKey: req.idempotencyKey });
+        if (req.from.includes('benavera.com.br')) {
+          return {
+            statusCode: 403,
+            errorName: 'validation_error',
+            error: 'The benavera.com.br domain is not verified. Please, add and verify your domain on https://resend.com/domains',
+          };
+        }
+        return { id: 're_fallback_ok', statusCode: 200 };
+      },
+    });
+
+    assert.equal(res.id, 're_fallback_ok');
+    assert.equal(res.error, undefined);
+    assert.equal(res.provider, 'resend_fallback');
+    assert.equal(res.usedFallbackSender, true);
+    assert.equal(res.fromUsed, 'Benavera Alertas <onboarding@resend.dev>');
+    assert.ok(isDomainNotVerifiedError(res.warning));
+    assert.equal(calls.length, 2);
+    assert.notEqual(calls[0].idempotencyKey, calls[1].idempotencyKey);
+    assert.ok(calls[1].idempotencyKey?.endsWith(':fb'));
+  });
+
+  it('deliverWithResilience: usa provedor secundário quando Resend falha completamente', async () => {
+    const res = await deliverWithResilience({
+      primaryFrom: 'Benavera <noreply@benavera.com.br>',
+      fallbackFrom: 'Benavera Alertas <onboarding@resend.dev>',
+      maxAttempts: 2,
+      sleep: async () => {},
+      sendOnce: async () => ({ statusCode: 500, error: 'Resend outage' }),
+      sendSecondary: async () => ({ provider: 'brevo', id: 'brevo_msg_99' }),
+    });
+
+    assert.equal(res.id, 'brevo_msg_99');
+    assert.equal(res.provider, 'brevo');
+    assert.equal(res.error, undefined);
+    assert.equal(isRetryableEmailError({ statusCode: 500 }), true);
+    assert.equal(isRetryableEmailError({ statusCode: 422, errorMessage: 'Invalid email' }), false);
   });
 });

@@ -1,13 +1,17 @@
 // GET & PATCH /api/admin/emails — Dashboard de métricas, configurações e histórico de e-mails Resend
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse, after } from 'next/server';
 import { getAdminSession } from '@/lib/auth';
 import { sql } from '@/lib/benavera-db';
 import {
   getEmailSettings,
+  getFallbackFromEmail,
   getFromEmail,
+  isDomainNotVerifiedError,
   isResendConfigured,
+  resolveNewFinancingAlertEmails,
   updateEmailSettings,
 } from '@/lib/email-engine';
+import { reconcilePendingNewFinancingAlertsThrottled } from '@/lib/email-reports';
 
 export async function GET(request: NextRequest) {
   const session = await getAdminSession();
@@ -23,8 +27,13 @@ export async function GET(request: NextRequest) {
   const searchWild = search ? `%${search}%` : null;
 
   try {
-    const [settings, statsRows, logsRows, clinicsRows, repsRows, atendentesRows] = await Promise.all([
+    after(async () => {
+      await reconcilePendingNewFinancingAlertsThrottled();
+    });
+
+    const [settings, guaranteedFinancingAlertEmails, statsRows, logsRows, clinicsRows, repsRows, atendentesRows] = await Promise.all([
       getEmailSettings(),
+      resolveNewFinancingAlertEmails(),
       sql`
         SELECT
           COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '7 days')::int AS total_7d,
@@ -56,12 +65,19 @@ export async function GET(request: NextRequest) {
     ]);
 
     const st = statsRows[0] || {};
+    const recentDomainIssue = logsRows.some(
+      l => String(l.status) === 'FAILED' && isDomainNotVerifiedError(l.error ? String(l.error) : null)
+    );
+
     return NextResponse.json(
       {
         success: true,
         config: {
           resendConfigured: isResendConfigured(),
           fromEmail: getFromEmail(),
+          fallbackFromEmail: getFallbackFromEmail(),
+          guaranteedFinancingAlertEmails,
+          domainVerificationIssue: recentDomainIssue,
           webhookConfigured: Boolean((process.env.RESEND_WEBHOOK_SECRET || '').trim()),
         },
         settings,

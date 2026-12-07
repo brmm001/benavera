@@ -2,13 +2,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getAdminSession } from '@/lib/auth';
-import { resendLoggedEmail } from '@/lib/email-engine';
-import { sendTestEmail } from '@/lib/email';
+import { getBaseUrl, resendLoggedEmail, resolveNewFinancingAlertEmails } from '@/lib/email-engine';
+import { sendNewFinancingAdminAlertEmail, sendTestEmail } from '@/lib/email';
 import {
   buildAdminExecutiveReport,
   buildAtendenteReport,
   buildClinicReport,
   buildRepresentanteReport,
+  reconcilePendingNewFinancingAlerts,
   runScheduledEmailCron,
   sendAdminExecutiveSummary,
   sendAllAtendenteReports,
@@ -56,6 +57,14 @@ const schema = z.discriminatedUnion('action', [
     forceWeekly: z.boolean().optional().default(false),
     forceMonthly: z.boolean().optional().default(false),
   }),
+  z.object({
+    action: z.literal('reconcile_financing_alerts'),
+    lookbackHours: z.number().int().min(1).max(168).optional().default(48),
+  }),
+  z.object({
+    action: z.literal('test_financing_alert'),
+    to: z.string().email('E-mail inválido.').optional(),
+  }),
 ]);
 
 export async function POST(request: NextRequest) {
@@ -96,6 +105,49 @@ export async function POST(request: NextRequest) {
         forceMonthly: data.forceMonthly,
       });
       return NextResponse.json({ success: true, summary }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    if (data.action === 'reconcile_financing_alerts') {
+      const summary = await reconcilePendingNewFinancingAlerts({
+        lookbackHours: data.lookbackHours,
+        minRetryCooldownMinutes: 0,
+      });
+      return NextResponse.json({ success: true, summary }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    if (data.action === 'test_financing_alert') {
+      const targets = data.to ? [data.to.trim().toLowerCase()] : await resolveNewFinancingAlertEmails();
+      const targetEmail = targets[0];
+      if (!targetEmail) {
+        return NextResponse.json({ error: 'Nenhum e-mail de alerta configurado.' }, { status: 400 });
+      }
+      const result = await sendNewFinancingAdminAlertEmail({
+        to: targetEmail,
+        recipientName: session.name || 'Diretoria Benavera',
+        applicationId: 'teste-alerta',
+        protocol: 'BEN-TESTE-0001',
+        clinicName: 'Clínica Exemplo (Teste de Alerta)',
+        clinicCityState: 'São Paulo/SP',
+        patientName: 'Paciente Teste Benavera',
+        patientCpf: '12345678901',
+        patientPhone: '(11) 99999-0000',
+        categoria: 'Odontologia',
+        procedimento: 'Implante Dentário (Simulação de Alerta)',
+        valorTratamento: 10000,
+        entrada: 1500,
+        valorFinanciado: 8500,
+        status: 'INTERNAL_REVIEW',
+        origin: 'CLINIC_PANEL',
+        createdByName: session.name,
+        createdAt: new Date().toISOString(),
+        adminUrl: `${getBaseUrl()}/admin/solicitacoes`,
+        dedupeKey: null,
+        metadata: { is_test: true, triggered_by: session.name },
+      });
+      return NextResponse.json(
+        { success: result.sent || result.simulated, targetEmail, result },
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
     }
 
     if (data.action === 'preview') {

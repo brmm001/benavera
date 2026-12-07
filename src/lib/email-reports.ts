@@ -9,6 +9,7 @@ import {
   getEmailSettings,
   isValidEmailAddress,
   resolveAdminAlertEmails,
+  resolveNewFinancingAlertEmails,
   type EmailDispatchResult,
 } from './email-engine';
 import {
@@ -22,6 +23,7 @@ import {
   sendApplicationStatusEmail,
   sendClinicBillingReminderEmail,
   sendClinicPayoutEmail,
+  sendNewFinancingAdminAlertEmail,
   sendPatientFinancingEmail,
   sendRepresentanteCommissionEmail,
   type AdminExecutivePayload,
@@ -705,6 +707,376 @@ export async function sendDueBillingReminders(refDate = new Date()) {
 
 // ── 6. Notificadores em Tempo Real (Financiamentos, Repasses, Comissões) ────
 
+export function buildNewFinancingDedupeKey(applicationId: string, recipientEmail: string): string {
+  return `admin_new_financing:${applicationId}:${recipientEmail.trim().toLowerCase()}`;
+}
+
+export interface NewFinancingAlertDispatchSummary {
+  applicationId: string;
+  protocol?: string;
+  recipients: string[];
+  sent: number;
+  simulated: number;
+  skipped: number;
+  failed: number;
+  results: EmailDispatchResult[];
+}
+
+async function sendOptionalFinancingAlertWebhook(payload: Record<string, unknown>): Promise<void> {
+  const webhookUrl = (process.env.FINANCING_ALERT_WEBHOOK_URL || '').trim();
+  if (!webhookUrl || !/^https?:\/\//i.test(webhookUrl)) return;
+  try {
+    await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(6000),
+      cache: 'no-store',
+    });
+  } catch (err) {
+    console.warn('[NewFinancingAlert] Falha ao acionar webhook auxiliar:', err);
+  }
+}
+
+async function createInAppAdminNewFinancingNotifications(params: {
+  applicationId: string;
+  protocol: string;
+  clinicName: string;
+  patientName: string;
+  valorFinanciado: number;
+}): Promise<void> {
+  try {
+    const admins = await sql`
+      SELECT id FROM users
+      WHERE role = 'BENAVERA_ADMIN' AND ativo = TRUE
+    `;
+    const valorFmt = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(params.valorFinanciado);
+    const link = `/admin/solicitacoes/${params.applicationId}`;
+    for (const admin of admins) {
+      const userId = String(admin.id);
+      const exists = await sql`
+        SELECT id FROM notifications
+        WHERE user_id = ${userId}::uuid AND tipo = 'ADMIN_NEW_FINANCING' AND link = ${link}
+        LIMIT 1
+      `;
+      if (exists.length > 0) continue;
+      await sql`
+        INSERT INTO notifications (user_id, tipo, titulo, mensagem, link)
+        VALUES (
+          ${userId}::uuid,
+          'ADMIN_NEW_FINANCING',
+          ${`Novo financiamento — ${params.protocol}`},
+          ${`${params.clinicName} • ${params.patientName} • ${valorFmt}`},
+          ${link}
+        )
+      `;
+    }
+  } catch (err) {
+    console.warn('[NewFinancingAlert] Falha ao criar notificação in-app para admin:', err);
+  }
+}
+
+/**
+ * Dispara alerta instantâneo e garantido para a diretoria sempre que um novo
+ * financiamento é criado (Painel da Clínica ou Link do Cliente).
+ * - Deduplicado por `(applicationId, recipientEmail)` — seguro para retentativas/reconciliação
+ * - Nunca bloqueado por flags de e-mails de clínica/paciente
+ * - Nunca propaga exceção para não quebrar a criação do financiamento
+ */
+export async function notifyNewFinancingAdminAlerts(
+  applicationId: string,
+  opts: {
+    origin?: 'CLINIC_PANEL' | 'CLIENT_LINK' | 'API' | string;
+    forceRecipients?: string[];
+    source?: 'realtime' | 'reconciler' | 'manual';
+  } = {}
+): Promise<NewFinancingAlertDispatchSummary> {
+  const source = opts.source || 'realtime';
+  const recipients =
+    opts.forceRecipients && opts.forceRecipients.length > 0
+      ? Array.from(new Set(opts.forceRecipients.map(e => e.trim().toLowerCase()).filter(isValidEmailAddress)))
+      : await resolveNewFinancingAlertEmails();
+
+  const summary: NewFinancingAlertDispatchSummary = {
+    applicationId,
+    recipients,
+    sent: 0,
+    simulated: 0,
+    skipped: 0,
+    failed: 0,
+    results: [],
+  };
+
+  if (recipients.length === 0) {
+    console.error('[NewFinancingAlert] Nenhum destinatário configurado para alerta de novo financiamento.', { applicationId });
+    return summary;
+  }
+
+  try {
+    const rows = await sql`
+      SELECT a.id, a.protocol, a.categoria, a.procedimento,
+             a.valor_tratamento, a.entrada, a.valor_financiado, a.status, a.created_at,
+             c.nome_fantasia AS clinic_name, c.cidade AS clinic_cidade, c.estado AS clinic_estado,
+             COALESCE(NULLIF(c.whatsapp, ''), NULLIF(c.telefone, ''), NULLIF(c.email, '')) AS clinic_contact,
+             p.nome AS patient_name, p.cpf AS patient_cpf, p.celular AS patient_phone, p.email AS patient_email,
+             u.name AS created_by_name,
+             EXISTS (
+               SELECT 1 FROM client_financing_links cfl WHERE cfl.application_id = a.id
+             ) AS from_client_link
+      FROM applications a
+      LEFT JOIN clinics c ON c.id = a.clinic_id
+      LEFT JOIN patients p ON p.id = a.patient_id
+      LEFT JOIN users u ON u.id = a.created_by_user_id
+      WHERE a.id = ${applicationId}::uuid
+      LIMIT 1
+    `;
+    const row = rows[0];
+    if (!row) {
+      console.warn('[NewFinancingAlert] Solicitação não encontrada ao montar alerta:', applicationId);
+      return summary;
+    }
+
+    const base = getBaseUrl();
+    const protocol = String(row.protocol || applicationId.slice(0, 8));
+    const clinicName = String(row.clinic_name || 'Clínica');
+    const clinicCityState = [row.clinic_cidade, row.clinic_estado].filter(Boolean).join('/') || null;
+    const patientName = String(row.patient_name || 'Paciente');
+    const valorTratamento = Number(row.valor_tratamento || 0);
+    const entrada = Number(row.entrada || 0);
+    const valorFinanciado = Number(row.valor_financiado || 0);
+    const origin = opts.origin || (row.from_client_link ? 'CLIENT_LINK' : 'CLINIC_PANEL');
+    const adminUrl = `${base}/admin/solicitacoes/${applicationId}`;
+
+    summary.protocol = protocol;
+
+    for (let i = 0; i < recipients.length; i++) {
+      const to = recipients[i];
+      // Pacing leve entre múltiplos destinatários para respeitar limite 2 req/s do Resend
+      if (i > 0) {
+        await new Promise(resolve => setTimeout(resolve, 600));
+      }
+
+      const res = await sendNewFinancingAdminAlertEmail({
+        to,
+        recipientName: 'Diretoria Benavera',
+        applicationId,
+        protocol,
+        clinicName,
+        clinicCityState,
+        clinicContact: row.clinic_contact ? String(row.clinic_contact) : null,
+        patientName,
+        patientCpf: row.patient_cpf ? String(row.patient_cpf) : null,
+        patientPhone: row.patient_phone ? String(row.patient_phone) : null,
+        patientEmail: row.patient_email ? String(row.patient_email) : null,
+        categoria: row.categoria ? String(row.categoria) : null,
+        procedimento: String(row.procedimento || 'Tratamento clínico'),
+        valorTratamento,
+        entrada,
+        valorFinanciado,
+        status: row.status ? String(row.status) : 'SUBMITTED',
+        origin,
+        createdByName: row.created_by_name ? String(row.created_by_name) : null,
+        createdAt: row.created_at ? String(row.created_at) : new Date().toISOString(),
+        adminUrl,
+        dedupeKey: buildNewFinancingDedupeKey(applicationId, to),
+        metadata: { trigger_source: source },
+      });
+
+      summary.results.push(res);
+      if (res.skipped) summary.skipped++;
+      else if (res.sent) summary.sent++;
+      else if (res.simulated) summary.simulated++;
+      else {
+        summary.failed++;
+        console.error('[NewFinancingAlert] Falha ao entregar alerta de novo financiamento:', {
+          applicationId,
+          protocol,
+          to,
+          source,
+          attempts: res.attempts,
+          provider: res.provider,
+          error: res.error,
+        });
+      }
+    }
+
+    if (source === 'realtime') {
+      await Promise.allSettled([
+        createInAppAdminNewFinancingNotifications({
+          applicationId,
+          protocol,
+          clinicName,
+          patientName,
+          valorFinanciado,
+        }),
+        sendOptionalFinancingAlertWebhook({
+          event: 'new_financing',
+          applicationId,
+          protocol,
+          clinicName,
+          patientName,
+          valorTratamento,
+          entrada,
+          valorFinanciado,
+          origin,
+          adminUrl,
+          createdAt: row.created_at ? String(row.created_at) : new Date().toISOString(),
+        }),
+      ]);
+    }
+  } catch (err) {
+    summary.failed++;
+    console.error('[NewFinancingAlert] Erro inesperado ao processar alerta de novo financiamento:', {
+      applicationId,
+      source,
+      err,
+    });
+  }
+
+  return summary;
+}
+
+export interface FinancingAlertReconciliationSummary {
+  scanned: number;
+  attempted: number;
+  sent: number;
+  simulated: number;
+  skippedAlreadyDelivered: number;
+  skippedCooldownOrCap: number;
+  failed: number;
+  errors: string[];
+}
+
+/**
+ * Reconciliador autocurativo (durable outbox sobre `applications` x `email_logs`).
+ * Verifica todos os financiamentos criados na janela recente que ainda não tiveram
+ * alerta entregue (`SENT`/`DELIVERED`/`OPENED`/`CLICKED`) e reenvia automaticamente
+ * com deduplicação estrita, limite de tentativas e cooldown.
+ */
+export async function reconcilePendingNewFinancingAlerts(opts: {
+  lookbackHours?: number;
+  maxRetriesPerRecipient?: number;
+  minRetryCooldownMinutes?: number;
+  limit?: number;
+} = {}): Promise<FinancingAlertReconciliationSummary> {
+  const lookbackHours = Math.max(1, Math.min(opts.lookbackHours ?? 48, 168));
+  const maxRetriesPerRecipient = Math.max(1, Math.min(opts.maxRetriesPerRecipient ?? 6, 20));
+  const minRetryCooldownMinutes = Math.max(0, opts.minRetryCooldownMinutes ?? 5);
+  const limit = Math.max(1, Math.min(opts.limit ?? 25, 100));
+
+  const out: FinancingAlertReconciliationSummary = {
+    scanned: 0,
+    attempted: 0,
+    sent: 0,
+    simulated: 0,
+    skippedAlreadyDelivered: 0,
+    skippedCooldownOrCap: 0,
+    failed: 0,
+    errors: [],
+  };
+
+  try {
+    const recipients = await resolveNewFinancingAlertEmails();
+    if (recipients.length === 0) return out;
+
+    const apps = await sql`
+      SELECT a.id, a.protocol, a.created_at
+      FROM applications a
+      WHERE a.created_at >= NOW() - make_interval(hours => ${lookbackHours})
+        AND a.status <> 'DRAFT'
+      ORDER BY a.created_at ASC
+      LIMIT ${limit}
+    `;
+    out.scanned = apps.length;
+    if (apps.length === 0) return out;
+
+    const nowMs = Date.now();
+    const cooldownMs = minRetryCooldownMinutes * 60 * 1000;
+
+    for (const app of apps) {
+      const appId = String(app.id);
+      for (const to of recipients) {
+        const dedupeKey = buildNewFinancingDedupeKey(appId, to);
+        const logStats = await sql`
+          SELECT
+            COUNT(*) FILTER (WHERE status IN ('SENT', 'DELIVERED', 'OPENED', 'CLICKED'))::int AS delivered_count,
+            COUNT(*) FILTER (WHERE status = 'FAILED')::int AS failed_count,
+            MAX(created_at) FILTER (WHERE status = 'FAILED') AS last_failed_at
+          FROM email_logs
+          WHERE dedupe_key = ${dedupeKey}
+        `;
+        const st = logStats[0] || {};
+        const deliveredCount = Number(st.delivered_count || 0);
+        const failedCount = Number(st.failed_count || 0);
+        const lastFailedMs = st.last_failed_at ? Date.parse(String(st.last_failed_at)) : NaN;
+
+        if (deliveredCount > 0) {
+          out.skippedAlreadyDelivered++;
+          continue;
+        }
+        if (failedCount >= maxRetriesPerRecipient) {
+          out.skippedCooldownOrCap++;
+          continue;
+        }
+        if (cooldownMs > 0 && Number.isFinite(lastFailedMs) && nowMs - lastFailedMs < cooldownMs) {
+          out.skippedCooldownOrCap++;
+          continue;
+        }
+
+        out.attempted++;
+        const dispatch = await notifyNewFinancingAdminAlerts(appId, {
+          forceRecipients: [to],
+          source: 'reconciler',
+        });
+        out.sent += dispatch.sent;
+        out.simulated += dispatch.simulated;
+        out.failed += dispatch.failed;
+        for (const r of dispatch.results) {
+          if (r.error && !r.sent && !r.simulated) {
+            out.errors.push(`${String(app.protocol || appId)} → ${to}: ${r.error}`);
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.error('[ReconcileNewFinancingAlerts] Falha na varredura de reconciliação:', err);
+    out.errors.push(err instanceof Error ? err.message : 'Erro desconhecido na reconciliação.');
+  }
+
+  return out;
+}
+
+let lastReconcileSweepMs = 0;
+let inFlightReconcile: Promise<FinancingAlertReconciliationSummary | null> | null = null;
+
+/**
+ * Versão com throttle e single-flight para ser chamada oportunisticamente em `after()`
+ * sem sobrecarregar o banco nem duplicar execuções simultâneas.
+ */
+export async function reconcilePendingNewFinancingAlertsThrottled(
+  minIntervalMs = 3 * 60 * 1000
+): Promise<FinancingAlertReconciliationSummary | null> {
+  const now = Date.now();
+  if (inFlightReconcile) return inFlightReconcile;
+  if (now - lastReconcileSweepMs < minIntervalMs) return null;
+
+  lastReconcileSweepMs = now;
+  inFlightReconcile = reconcilePendingNewFinancingAlerts({
+    lookbackHours: 48,
+    minRetryCooldownMinutes: 5,
+    limit: 20,
+  })
+    .catch(err => {
+      console.warn('[ReconcileNewFinancingAlertsThrottled]', err);
+      return null;
+    })
+    .finally(() => {
+      inFlightReconcile = null;
+    });
+
+  return inFlightReconcile;
+}
+
 const NOTIFIABLE_CLINIC_STATUSES = new Set([
   'PRE_ANALYSIS_APPROVED',
   'OFFERS_AVAILABLE',
@@ -768,7 +1140,12 @@ export async function notifyApplicationStatusEmails(
       }
     }
 
-    // 1) E-mail para a clínica
+    // 1) Alerta prioritário para diretoria quando uma nova solicitação é criada (deduplicado)
+    if (extra.notifyAdminNew) {
+      await notifyNewFinancingAdminAlerts(applicationId, { source: 'realtime' });
+    }
+
+    // 2) E-mail para a clínica
     if (settings.enable_financing_emails && row.clinic_notif !== false && NOTIFIABLE_CLINIC_STATUSES.has(status)) {
       const clinicTo = String(row.clinic_email || row.clinic_email_fin || '').trim().toLowerCase();
       if (isValidEmailAddress(clinicTo)) {
@@ -786,7 +1163,7 @@ export async function notifyApplicationStatusEmails(
       }
     }
 
-    // 2) E-mail para o paciente (se tiver e-mail cadastrado)
+    // 3) E-mail para o paciente (se tiver e-mail cadastrado)
     if (settings.enable_patient_emails && NOTIFIABLE_PATIENT_STATUSES.has(status)) {
       const patientTo = String(row.patient_email || '').trim().toLowerCase();
       if (isValidEmailAddress(patientTo)) {
@@ -802,21 +1179,6 @@ export async function notifyApplicationStatusEmails(
           proposalUrl,
           contractUrl: extra.contractUrl || (row.contract_url ? String(row.contract_url) : null),
           dedupeKey: `app_patient:${applicationId}:${status}:${extra.proposalToken || 'std'}`,
-        });
-      }
-    }
-
-    // 3) Alerta para diretoria/analistas quando uma nova solicitação é criada
-    if (extra.notifyAdminNew) {
-      const adminEmails = await resolveAdminAlertEmails();
-      for (const to of adminEmails) {
-        await sendAnalystAlertEmail({
-          to,
-          analystName: 'Equipe Benavera',
-          alertType: 'new_application',
-          entityName: `${clinicName} — ${patientName}`,
-          entityUrl: `${base}/admin/solicitacoes`,
-          details: `Protocolo ${protocol} • Valor financiado: R$ ${valor.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
         });
       }
     }
@@ -950,6 +1312,12 @@ export async function runScheduledEmailCron(opts: {
     ranWeekly: runWeekly,
     ranMonthly: runMonthly,
   };
+
+  // Prioridade máxima: reconciliar alertas de novos financiamentos que falharam nas últimas 48h
+  summary.newFinancingAlertReconciliation = await reconcilePendingNewFinancingAlerts({
+    lookbackHours: 48,
+    minRetryCooldownMinutes: 0,
+  });
 
   if (settings.enable_billing_reminders) {
     summary.billingReminders = await sendDueBillingReminders(now);
