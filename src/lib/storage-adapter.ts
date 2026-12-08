@@ -113,6 +113,13 @@ export function generateStorageKey(onboardingId: string, documentType: string, v
   return `onboardings/${onboardingId}/${documentType}/${timestamp}_${randomPart}_v${version}`;
 }
 
+export function generateApplicationDocumentStorageKey(applicationId: string, documentType: string): string {
+  const randomPart = randomBytes(20).toString('hex');
+  const timestamp = Date.now();
+  const safeType = String(documentType || 'OUTRO').replace(/[^A-Za-z0-9_]/g, '').slice(0, 32) || 'OUTRO';
+  return `applications/${applicationId}/stage2/${timestamp}_${safeType}_${randomPart}`;
+}
+
 // ── Interface do Adapter ──────────────────────────────────────────────────────
 export interface StorageAdapter {
   upload(key: string, buffer: Buffer, mimeType: string): Promise<void>;

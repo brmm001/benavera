@@ -18,6 +18,11 @@ import {
   validateStage2ComplementaryPayload,
   validateStage2FinancingPayload,
 } from '@/lib/financing-fields';
+import {
+  deriveUploaderLabel,
+  getStage2DocTypeLabel,
+  normalizeStage2DocType,
+} from '@/lib/stage2-documents';
 
 async function loadLinkContext(token: string) {
   const rows = await sql`
@@ -168,6 +173,30 @@ export async function GET(
     if (stage2Pending) {
       const firstName = String(row.patient_nome || row.client_hint_name || '').trim().split(/\s+/)[0] || '';
       const needsBorrowerFicha = !patientHasCompleteStage1(row);
+      const docRows = await sql`
+        SELECT d.id, d.nome, d.tipo, d.tamanho, d.mime_type, d.status, d.notas, d.uploaded_by, d.created_at,
+               u.name AS uploader_name, u.role::text AS uploader_role
+        FROM documents d
+        LEFT JOIN users u ON u.id = d.uploaded_by
+        WHERE d.application_id = ${String(row.application_id)}::uuid
+        ORDER BY d.created_at DESC
+      `;
+      const existingDocuments = docRows.map((d: any) => {
+        const uploader = deriveUploaderLabel(d);
+        return {
+          id: String(d.id),
+          nome: String(d.nome || 'documento'),
+          tipo: normalizeStage2DocType(d.tipo),
+          tipo_label: getStage2DocTypeLabel(d.tipo),
+          tamanho: Number(d.tamanho || 0),
+          mime_type: String(d.mime_type || 'application/octet-stream'),
+          status: String(d.status || 'UPLOADED'),
+          notas: null,
+          uploaded_by_label: uploader.label,
+          uploaded_by_client: uploader.isClient,
+          created_at: String(d.created_at),
+        };
+      });
       return NextResponse.json(
         {
           activeStage: 'STAGE2',
@@ -180,6 +209,7 @@ export async function GET(
           clientFirstName: firstName,
           stage2Note: row.app_stage2_note ? String(row.app_stage2_note) : (row.note ? String(row.note) : null),
           needsBorrowerFicha,
+          existingDocuments,
           expiresAt: row.expires_at,
         },
         { headers: { 'Cache-Control': 'no-store' } }

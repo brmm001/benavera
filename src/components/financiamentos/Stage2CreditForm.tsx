@@ -2,8 +2,10 @@
 // src/components/financiamentos/Stage2CreditForm.tsx
 // Formulário da Etapa 2 (+ informações complementares: renda, profissão, vínculo, dados bancários e revisão da ficha)
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import BorrowerFieldsSection from './BorrowerFieldsSection';
+import Stage2DocumentsPanel from './Stage2DocumentsPanel';
+import type { Stage2DocumentDTO } from '@/lib/stage2-documents';
 import {
   VINCULO_OCUPACAO_OPTIONS,
   formatCep,
@@ -19,9 +21,11 @@ import {
 interface Stage2CreditFormProps {
   applicationId: string;
   initialApp: Record<string, any>;
+  initialDocuments?: Stage2DocumentDTO[];
   stage2Note?: string | null;
   mode?: 'clinic' | 'admin';
   onSubmitted: () => void | Promise<void>;
+  onDocumentsChange?: (docs: Stage2DocumentDTO[]) => void;
   onCancel?: () => void;
 }
 
@@ -126,13 +130,20 @@ function formatCurrencyInput(num?: number | null): string {
 export default function Stage2CreditForm({
   applicationId,
   initialApp,
+  initialDocuments = [],
   stage2Note,
   mode = 'clinic',
   onSubmitted,
+  onDocumentsChange,
   onCancel,
 }: Stage2CreditFormProps) {
   const [form, setForm] = useState<Stage2FinancingData>(() => buildInitialForm(initialApp));
+  const [docs, setDocs] = useState<Stage2DocumentDTO[]>(initialDocuments);
   const [rendaStr, setRendaStr] = useState<string>(() => formatCurrencyInput(buildInitialForm(initialApp).rendaMensal));
+
+  useEffect(() => {
+    setDocs(initialDocuments);
+  }, [initialDocuments]);
   const stage1AlreadyComplete = validateStage2FinancingPayload(buildInitialForm(initialApp)).ok;
   const [showBorrowerReview, setShowBorrowerReview] = useState<boolean>(mode === 'admin' || !stage1AlreadyComplete);
   const [submitting, setSubmitting] = useState(false);
@@ -444,6 +455,20 @@ export default function Stage2CreditForm({
           />
         </div>
       </div>
+
+      {/* ── DOCUMENTOS COMPLEMENTARES DA ETAPA 2 ── */}
+      <Stage2DocumentsPanel
+        mode={mode}
+        applicationId={applicationId}
+        documents={docs}
+        onChange={nextDocs => {
+          setDocs(nextDocs);
+          onDocumentsChange?.(nextDocs);
+        }}
+        canUpload
+        canDeleteAll
+        embedded
+      />
 
       {/* ── REVISÃO / COMPLEMENTO DA FICHA CADASTRAL (ETAPA 1) ── */}
       <div style={{ marginBottom: '24px', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px', background: '#f8fafc' }}>

@@ -3,6 +3,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getSession, isBenaveraStaff } from '@/lib/auth';
 import { sql } from '@/lib/benavera-db';
 import { maskCpfCnpj } from '@/lib/financing-fields';
+import {
+  deriveUploaderLabel,
+  getStage2DocTypeLabel,
+  normalizeStage2DocType,
+} from '@/lib/stage2-documents';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -120,9 +125,13 @@ export async function GET(
         ORDER BY fa.submitted_at ASC
       `,
       sql`
-        SELECT * FROM documents
-        WHERE application_id = ${applicationId}::uuid
-        ORDER BY created_at DESC
+        SELECT d.id, d.application_id, d.nome, d.tipo, d.tamanho, d.mime_type,
+               d.status, d.notas, d.uploaded_by, d.created_at,
+               u.name AS uploader_name, u.role::text AS uploader_role
+        FROM documents d
+        LEFT JOIN users u ON u.id = d.uploaded_by
+        WHERE d.application_id = ${applicationId}::uuid
+        ORDER BY d.created_at DESC
       `,
     ]);
 
@@ -167,13 +176,34 @@ export async function GET(
 
     const safeAttempts = staff ? attempts : [];
 
+    const safeDocuments = documents.map((d: any) => {
+      const uploader = deriveUploaderLabel(d);
+      const docId = String(d.id);
+      return {
+        id: docId,
+        application_id: applicationId,
+        nome: String(d.nome || 'documento'),
+        tipo: normalizeStage2DocType(d.tipo),
+        tipo_label: getStage2DocTypeLabel(d.tipo),
+        tamanho: Number(d.tamanho || 0),
+        mime_type: String(d.mime_type || 'application/octet-stream'),
+        status: String(d.status || 'UPLOADED'),
+        notas: d.notas ? String(d.notas) : null,
+        uploaded_by_label: uploader.label,
+        uploaded_by_client: uploader.isClient,
+        view_url: `/api/applications/${applicationId}/documents/${docId}`,
+        download_url: `/api/applications/${applicationId}/documents/${docId}?download=1`,
+        created_at: String(d.created_at),
+      };
+    });
+
     return NextResponse.json(
       {
         application: app,
         proposals: safeProposals,
         events: safeEvents,
         attempts: safeAttempts,
-        documents,
+        documents: safeDocuments,
         consent: consentRows[0] || null,
       },
       { headers: { 'Cache-Control': 'no-store' } }

@@ -29,6 +29,17 @@ import {
   isValidClientLinkToken,
   validateStage2ExtraOnlyPayload,
 } from '../src/lib/client-financing-link';
+import {
+  deriveUploaderLabel,
+  formatDocumentBytes,
+  getStage2DocTypeLabel,
+  isValidApplicationDocStorageKey,
+  MAX_STAGE2_DOC_BYTES,
+  normalizeStage2DocType,
+  sanitizeDocumentFilename,
+  STAGE2_DOCUMENT_TYPES,
+} from '../src/lib/stage2-documents';
+import { generateApplicationDocumentStorageKey } from '../src/lib/storage-adapter';
 
 function makeValidPayload(overrides: Record<string, unknown> = {}) {
   return {
@@ -240,5 +251,50 @@ describe('Link Público de Autopreenchimento pelo Cliente (/preencher/[token])',
       assert.equal(ok.data.rendaMensal, 6200.5);
       assert.equal(ok.data.telefoneComercial, '(11) 3030-4040');
     }
+  });
+});
+
+describe('Documentos da Etapa 2 — Validação, Sanitização e Chaves de Storage', () => {
+  it('normaliza tipos de documento, sanitiza nomes contra path traversal e formata tamanhos', () => {
+    assert.ok(STAGE2_DOCUMENT_TYPES.length >= 6);
+    assert.equal(MAX_STAGE2_DOC_BYTES, 4 * 1024 * 1024);
+
+    assert.equal(normalizeStage2DocType('rg_cnh_frente'), 'RG_CNH_FRENTE');
+    assert.equal(normalizeStage2DocType('tipo_invalido'), 'OUTRO');
+    assert.equal(getStage2DocTypeLabel('COMPROVANTE_RENDA'), 'Comprovante de Renda / Holerite');
+
+    assert.equal(sanitizeDocumentFilename('../../etc/passwd'), 'passwd');
+    assert.equal(sanitizeDocumentFilename('C:\\fakepath\\RG <script>.jpg'), 'RG script.jpg');
+    assert.equal(sanitizeDocumentFilename('..'), 'documento');
+
+    assert.equal(formatDocumentBytes(512), '512 B');
+    assert.equal(formatDocumentBytes(430 * 1024), '430 KB');
+    assert.equal(formatDocumentBytes(2.5 * 1024 * 1024), '2,5 MB');
+  });
+
+  it('gera e valida storage keys seguras de documentos da Etapa 2 e identifica origem do envio', () => {
+    const appId = '99b03dbc-645c-4c64-a93f-c7cecb6619b0';
+    const key = generateApplicationDocumentStorageKey(appId, 'RG_CNH_FRENTE');
+    assert.equal(isValidApplicationDocStorageKey(key), true);
+    assert.ok(key.startsWith(`applications/${appId}/stage2/`));
+    assert.ok(key.length < 250);
+
+    // Rejeita path traversal e prefixos de outras tabelas
+    assert.equal(isValidApplicationDocStorageKey('onboardings/abc/doc.pdf'), false);
+    assert.equal(isValidApplicationDocStorageKey(`applications/${appId}/stage2/../../secret`), false);
+    assert.equal(isValidApplicationDocStorageKey(''), false);
+
+    assert.deepEqual(
+      deriveUploaderLabel({ uploaded_by: null, notas: 'Enviado pelo cliente (link Etapa 2)' }),
+      { label: 'Cliente (link Etapa 2)', isClient: true }
+    );
+    assert.deepEqual(
+      deriveUploaderLabel({ uploaded_by: 'user-1', uploader_name: 'Rhuan', uploader_role: 'BENAVERA_ADMIN' }),
+      { label: 'Benavera (Rhuan)', isClient: false }
+    );
+    assert.deepEqual(
+      deriveUploaderLabel({ uploaded_by: 'user-2', uploader_name: 'Dra. Ana', uploader_role: 'CLINIC_ADMIN' }),
+      { label: 'Clínica (Dra. Ana)', isClient: false }
+    );
   });
 });

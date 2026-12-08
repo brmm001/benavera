@@ -5,8 +5,10 @@ import { useState, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import KonsigaOperationalPanel from '@/components/partners/KonsigaOperationalPanel';
 import Stage2CreditForm from '@/components/financiamentos/Stage2CreditForm';
+import Stage2DocumentsPanel from '@/components/financiamentos/Stage2DocumentsPanel';
 import Stage2SummaryCard from '@/components/financiamentos/Stage2SummaryCard';
 import { getStageBadgeInfo } from '@/lib/financing-fields';
+import type { Stage2DocumentDTO } from '@/lib/stage2-documents';
 
 const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string }> = {
   SUBMITTED: { label: 'Enviada', color: '#7c3aed', bg: '#f5f3ff' },
@@ -188,6 +190,7 @@ export default function AdminSolicitacaoDetailPage() {
   const proposals = data.proposals || [];
   const events = data.events || [];
   const attempts = data.attempts || [];
+  const documents: Stage2DocumentDTO[] = Array.isArray(data.documents) ? data.documents : [];
   const st = STATUS_CONFIG[app.status] || { label: app.status, color: '#64748b', bg: '#f1f5f9' };
   const stageBadge = getStageBadgeInfo(app.credit_stage, app.stage2_status);
   const stage2Status = String(app.stage2_status || 'NOT_REQUESTED');
@@ -284,8 +287,10 @@ export default function AdminSolicitacaoDetailPage() {
             <Stage2CreditForm
               applicationId={String(id)}
               initialApp={app}
+              initialDocuments={documents}
               stage2Note={app.stage2_note}
               mode="admin"
+              onDocumentsChange={nextDocs => setData((prev: any) => (prev ? { ...prev, documents: nextDocs } : prev))}
               onCancel={() => setShowAdminStage2Editor(false)}
               onSubmitted={async () => {
                 setShowAdminStage2Editor(false);
@@ -293,10 +298,20 @@ export default function AdminSolicitacaoDetailPage() {
               }}
             />
           ) : (
-            <Stage2SummaryCard
-              app={app}
-              onEdit={!isFinalPaid ? () => setShowAdminStage2Editor(true) : undefined}
-            />
+            <>
+              <Stage2SummaryCard
+                app={app}
+                onEdit={!isFinalPaid ? () => setShowAdminStage2Editor(true) : undefined}
+              />
+              <Stage2DocumentsPanel
+                mode="admin"
+                applicationId={String(id)}
+                documents={documents}
+                onChange={nextDocs => setData((prev: any) => (prev ? { ...prev, documents: nextDocs } : prev))}
+                canUpload={!isFinalPaid}
+                canDeleteAll={!isFinalPaid}
+              />
+            </>
           )}
 
           {/* Dados do paciente e clínica digitados */}

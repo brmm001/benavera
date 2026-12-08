@@ -5,6 +5,8 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useParams } from 'next/navigation';
 import BorrowerFieldsSection from '@/components/financiamentos/BorrowerFieldsSection';
+import Stage2DocumentsPanel from '@/components/financiamentos/Stage2DocumentsPanel';
+import type { Stage2DocumentDTO } from '@/lib/stage2-documents';
 import {
   VINCULO_OCUPACAO_OPTIONS,
   createEmptyBorrowerForm,
@@ -85,6 +87,7 @@ export default function PreencherFinanciamentoPublicPage() {
   const [bancoConta, setBancoConta] = useState('');
   const [chavePix, setChavePix] = useState('');
   const [observacoesComplementares, setObservacoesComplementares] = useState('');
+  const [stage2Docs, setStage2Docs] = useState<Stage2DocumentDTO[]>([]);
 
   const [submitting, setSubmitting] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
@@ -103,6 +106,9 @@ export default function PreencherFinanciamentoPublicPage() {
         return;
       }
       setLinkData(d);
+      if (d.activeStage === 'STAGE2' && Array.isArray(d.existingDocuments)) {
+        setStage2Docs(d.existingDocuments);
+      }
       if (d.activeStage === 'STAGE1') {
         setCategoria(d.categoria || 'odontologia');
         setProcedimento(d.procedimento || '');
@@ -622,6 +628,16 @@ export default function PreencherFinanciamentoPublicPage() {
                 />
               </div>
             </div>
+
+            {/* Documentos da Etapa 2 (envio pelo cliente) */}
+            <Stage2DocumentsPanel
+              mode="client"
+              publicToken={token}
+              documents={stage2Docs}
+              onChange={setStage2Docs}
+              canUpload
+              embedded
+            />
 
             <div
               style={{

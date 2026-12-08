@@ -4,8 +4,10 @@
 import { useState, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Stage2CreditForm from '@/components/financiamentos/Stage2CreditForm';
+import Stage2DocumentsPanel from '@/components/financiamentos/Stage2DocumentsPanel';
 import Stage2SummaryCard from '@/components/financiamentos/Stage2SummaryCard';
 import { getStageBadgeInfo } from '@/lib/financing-fields';
+import type { Stage2DocumentDTO } from '@/lib/stage2-documents';
 
 const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string }> = {
   SUBMITTED: { label: 'Enviado', color: '#d97706', bg: '#fffbeb' },
@@ -174,6 +176,7 @@ export default function FinanciamentoDetailPage() {
   const app = data.application;
   const proposals = data.proposals || [];
   const events = data.events || [];
+  const documents: Stage2DocumentDTO[] = Array.isArray(data.documents) ? data.documents : [];
   const st = STATUS_CONFIG[app.status] || { label: app.status, color: '#64748b', bg: '#f1f5f9' };
   const hasOffers = app.status === 'OFFERS_AVAILABLE' || proposals.length > 0;
   const elapsed = timeSince(app.created_at);
@@ -329,8 +332,10 @@ export default function FinanciamentoDetailPage() {
           <Stage2CreditForm
             applicationId={String(id)}
             initialApp={app}
+            initialDocuments={documents}
             stage2Note={app.stage2_note}
             mode="clinic"
+            onDocumentsChange={nextDocs => setData((prev: any) => (prev ? { ...prev, documents: nextDocs } : prev))}
             onSubmitted={loadData}
           />
         </>
@@ -352,6 +357,18 @@ export default function FinanciamentoDetailPage() {
         <div>
           {/* Resumo da Etapa 2 quando já enviada */}
           {stage2Status !== 'PENDING' && <Stage2SummaryCard app={app} />}
+
+          {/* Documentos da Etapa 2 (visualização e anexos extras pela clínica) */}
+          {(stage2Status !== 'PENDING' || isClosed) && (stage2Status !== 'NOT_REQUESTED' || documents.length > 0) && (
+            <Stage2DocumentsPanel
+              mode="clinic"
+              applicationId={String(id)}
+              documents={documents}
+              onChange={nextDocs => setData((prev: any) => (prev ? { ...prev, documents: nextDocs } : prev))}
+              canUpload={!isClosed}
+              canDeleteAll={false}
+            />
+          )}
 
           {/* Dados */}
           <div style={{ background: 'white', borderRadius: '14px', padding: '24px', border: '1px solid #f1f5f9', marginBottom: '20px' }}>
