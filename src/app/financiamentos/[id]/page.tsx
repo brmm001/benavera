@@ -6,7 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import Stage2CreditForm from '@/components/financiamentos/Stage2CreditForm';
 import Stage2DocumentsPanel from '@/components/financiamentos/Stage2DocumentsPanel';
 import Stage2SummaryCard from '@/components/financiamentos/Stage2SummaryCard';
-import { getStageBadgeInfo } from '@/lib/financing-fields';
+import { getCreditModalityInfo, getStageBadgeInfo } from '@/lib/financing-fields';
 import type { Stage2DocumentDTO } from '@/lib/stage2-documents';
 
 const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string }> = {
@@ -183,6 +183,7 @@ export default function FinanciamentoDetailPage() {
   const elapsedMins = Math.floor((Date.now() - new Date(app.created_at).getTime()) / 60000);
   const isOverSLA = elapsedMins > 15 && !['APPROVED', 'CONTRACT_SIGNED', 'PAYOUT_SCHEDULED', 'PAYOUT_COMPLETED', 'TREATMENT_RELEASED', 'DECLINED', 'CANCELLED', 'EXPIRED'].includes(app.status);
   const stageBadge = getStageBadgeInfo(app.credit_stage, app.stage2_status);
+  const modalityInfo = getCreditModalityInfo(app.credit_modality);
   const stage2Status = String(app.stage2_status || 'NOT_REQUESTED');
   const isClosed = ['DECLINED', 'CANCELLED', 'EXPIRED', 'PAYOUT_COMPLETED', 'TREATMENT_RELEASED'].includes(app.status);
 
@@ -207,6 +208,11 @@ export default function FinanciamentoDetailPage() {
             <span style={{ padding: '4px 12px', borderRadius: '20px', fontSize: '12px', fontWeight: '700', color: stageBadge.color, background: stageBadge.bg, border: `1px solid ${stageBadge.border}` }}>
               {stageBadge.label}
             </span>
+            {modalityInfo && (
+              <span style={{ padding: '4px 12px', borderRadius: '20px', fontSize: '12px', fontWeight: '700', color: modalityInfo.badgeColor, background: modalityInfo.badgeBg, border: `1px solid ${modalityInfo.badgeBorder}` }}>
+                {modalityInfo.icon} {modalityInfo.shortLabel}
+              </span>
+            )}
           </div>
           <p style={{ margin: 0, fontSize: '14px', color: isOverSLA ? '#dc2626' : '#94a3b8', fontWeight: isOverSLA ? '600' : '400' }}>
             {isOverSLA ? '⚠ ' : ''}
@@ -224,7 +230,7 @@ export default function FinanciamentoDetailPage() {
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
           <div style={{ width: '28px', height: '28px', borderRadius: '50%', background: '#059669', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '13px', fontWeight: 800, flexShrink: 0 }}>✓</div>
           <div>
-            <div style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a' }}>Etapa 1 — Ficha completa</div>
+            <div style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a' }}>Etapa 1 — Cadastro inicial</div>
             <div style={{ fontSize: '11.5px', color: '#059669', fontWeight: 600 }}>Enviada</div>
           </div>
         </div>
@@ -238,7 +244,7 @@ export default function FinanciamentoDetailPage() {
             {stage2Status === 'SUBMITTED' || stage2Status === 'APPROVED' ? '✓' : '2'}
           </div>
           <div>
-            <div style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a' }}>Etapa 2 — + Informações</div>
+            <div style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a' }}>Etapa 2 — Ficha completa + Docs</div>
             <div style={{ fontSize: '11.5px', fontWeight: 600, color: stage2Status === 'PENDING' ? '#4338ca' : stage2Status === 'SUBMITTED' || stage2Status === 'APPROVED' ? '#059669' : '#64748b' }}>
               {stage2Status === 'PENDING'
                 ? 'Liberada — preencher abaixo'
@@ -347,8 +353,8 @@ export default function FinanciamentoDetailPage() {
           background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '12px',
           padding: '14px 18px', marginBottom: '20px', fontSize: '13.5px', color: '#334155',
         }}>
-          <strong>Etapa 1 em análise:</strong> assim que a Benavera liberar a Etapa 1 e solicitar informações complementares, o formulário da{' '}
-          <strong>Etapa 2 (+ infos)</strong> aparecerá automaticamente aqui para preenchimento.
+          <strong>Etapa 1 em análise:</strong> assim que a Benavera liberar a Etapa 1, o formulário da{' '}
+          <strong>Etapa 2 (ficha completa + documentos)</strong> aparecerá automaticamente aqui para preenchimento (ou envio por link ao cliente).
         </div>
       )}
 
@@ -393,6 +399,7 @@ export default function FinanciamentoDetailPage() {
               {[
                 ['Procedimento', app.procedimento],
                 ['Categoria', app.categoria],
+                ...(modalityInfo ? [['Modalidade', `${modalityInfo.icon} ${modalityInfo.label}`]] : []),
                 ['Valor total', formatCurrency(app.valor_tratamento)],
                 ['Entrada', formatCurrency(app.entrada)],
                 ['A financiar', formatCurrency(app.valor_financiado)],

@@ -333,6 +333,7 @@ export interface NewFinancingAdminAlertData {
   patientEmail?: string | null;
   categoria?: string | null;
   procedimento: string;
+  creditModality?: string | null;
   valorTratamento: number;
   entrada: number;
   valorFinanciado: number;
@@ -372,6 +373,7 @@ export function buildNewFinancingAdminAlertEmail(opts: NewFinancingAdminAlertDat
     ...(opts.patientPhone ? [['WhatsApp / Celular', opts.patientPhone] as [string, string]] : []),
     ...(opts.patientEmail ? [['E-mail do Paciente', opts.patientEmail] as [string, string]] : []),
     ['Procedimento', [opts.procedimento, opts.categoria ? `(${opts.categoria})` : null].filter(Boolean).join(' ')],
+    ...(opts.creditModality ? [['Modalidade de Crédito', opts.creditModality] as [string, string]] : []),
     ['Origem da Solicitação', originLabel],
     ...(opts.createdByName ? [['Enviado por', opts.createdByName] as [string, string]] : []),
     ['Status Atual', opts.status || 'SUBMITTED'],

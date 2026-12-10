@@ -3,6 +3,7 @@
 // lembretes de vencimento D-3/D0, follow-ups atrasados e notificadores de eventos em tempo real.
 
 import { sql } from './benavera-db';
+import { getCreditModalityLabel } from './financing-fields';
 import {
   dispatchEmail,
   getBaseUrl,
@@ -814,7 +815,7 @@ export async function notifyNewFinancingAdminAlerts(
 
   try {
     const rows = await sql`
-      SELECT a.id, a.protocol, a.categoria, a.procedimento,
+      SELECT a.id, a.protocol, a.categoria, a.procedimento, a.credit_modality,
              a.valor_tratamento, a.entrada, a.valor_financiado, a.status, a.created_at,
              c.nome_fantasia AS clinic_name, c.cidade AS clinic_cidade, c.estado AS clinic_estado,
              COALESCE(NULLIF(c.whatsapp, ''), NULLIF(c.telefone, ''), NULLIF(c.email, '')) AS clinic_contact,
@@ -870,6 +871,7 @@ export async function notifyNewFinancingAdminAlerts(
         patientEmail: row.patient_email ? String(row.patient_email) : null,
         categoria: row.categoria ? String(row.categoria) : null,
         procedimento: String(row.procedimento || 'Tratamento clínico'),
+        creditModality: row.credit_modality ? getCreditModalityLabel(row.credit_modality) : null,
         valorTratamento,
         entrada,
         valorFinanciado,

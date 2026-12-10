@@ -2,7 +2,7 @@
 // src/components/financiamentos/Stage2SummaryCard.tsx
 // Exibição estruturada da ficha completa de crédito (Etapa 1 + informações complementares da Etapa 2)
 
-import type { FinancingReferenceItem } from '@/lib/financing-fields';
+import { getCreditModalityInfo, type FinancingReferenceItem } from '@/lib/financing-fields';
 
 function fmtDate(val: unknown): string {
   if (!val) return '—';
@@ -56,6 +56,7 @@ export default function Stage2SummaryCard({
   onEdit?: () => void;
 }) {
   const s2 = (app?.stage2_data && typeof app.stage2_data === 'object' ? app.stage2_data : {}) as Record<string, any>;
+  const modalityInfo = getCreditModalityInfo(app?.credit_modality);
   const hasAnyData = Boolean(
     app?.stage2_submitted_at ||
       s2.rgNumero ||
@@ -93,20 +94,37 @@ export default function Stage2SummaryCard({
     <div style={{ background: '#fff', borderRadius: '14px', padding: '24px', border: '1px solid #e0e7ff', marginBottom: '20px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '18px', gap: '12px', flexWrap: 'wrap' }}>
         <div>
-          <span
-            style={{
-              display: 'inline-block',
-              padding: '3px 10px',
-              borderRadius: '20px',
-              fontSize: '11px',
-              fontWeight: 800,
-              background: '#eef2ff',
-              color: '#4338ca',
-              marginBottom: '6px',
-            }}
-          >
-            FICHA COMPLETA DE CRÉDITO
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+            <span
+              style={{
+                display: 'inline-block',
+                padding: '3px 10px',
+                borderRadius: '20px',
+                fontSize: '11px',
+                fontWeight: 800,
+                background: '#eef2ff',
+                color: '#4338ca',
+              }}
+            >
+              FICHA COMPLETA DE CRÉDITO
+            </span>
+            {modalityInfo && (
+              <span
+                style={{
+                  display: 'inline-block',
+                  padding: '3px 10px',
+                  borderRadius: '20px',
+                  fontSize: '11px',
+                  fontWeight: 800,
+                  background: modalityInfo.badgeBg,
+                  color: modalityInfo.badgeColor,
+                  border: `1px solid ${modalityInfo.badgeBorder}`,
+                }}
+              >
+                {modalityInfo.icon} {modalityInfo.shortLabel}
+              </span>
+            )}
+          </div>
           <h2 style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: '#1c1d4c' }}>
             Dados completos do titular {app?.stage2_submitted_at ? '+ Etapa 2' : '(Etapa 1)'}
           </h2>

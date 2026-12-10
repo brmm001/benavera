@@ -11,7 +11,7 @@ import {
   generateClientLinkToken,
   type ClientFinancingLinkMode,
 } from '@/lib/client-financing-link';
-import { formatPhoneBR } from '@/lib/financing-fields';
+import { formatPhoneBR, normalizeCreditModality } from '@/lib/financing-fields';
 
 const ALLOWED_ROLES = [
   'CLINIC_ADMIN',
@@ -50,7 +50,7 @@ export async function GET(request: NextRequest) {
   try {
     const rows = await sql`
       SELECT
-        l.id, l.token, l.clinic_id, l.application_id, l.mode,
+        l.id, l.token, l.clinic_id, l.application_id, l.mode, l.credit_modality,
         l.categoria, l.procedimento, l.valor_tratamento, l.entrada,
         l.client_hint_name, l.client_hint_phone, l.note,
         l.status, l.opens_count, l.last_opened_at, l.submitted_at, l.expires_at, l.created_at,
@@ -247,6 +247,7 @@ export async function POST(request: NextRequest) {
 
     const categoria = body.categoria ? String(body.categoria).trim().slice(0, 100) : 'odontologia';
     const procedimento = body.procedimento ? String(body.procedimento).trim().slice(0, 255) : null;
+    const creditModality = normalizeCreditModality(body.creditModality);
     const clientHintName = body.clientName ? String(body.clientName).trim().slice(0, 200) : null;
     const clientHintPhone = body.clientPhone ? formatPhoneBR(String(body.clientPhone)) : null;
     const note = body.note ? String(body.note).trim().slice(0, 1000) : null;
@@ -254,11 +255,11 @@ export async function POST(request: NextRequest) {
     const token = generateClientLinkToken();
     const inserted = await sql`
       INSERT INTO client_financing_links (
-        token, clinic_id, created_by_user_id, mode,
+        token, clinic_id, created_by_user_id, mode, credit_modality,
         categoria, procedimento, valor_tratamento, entrada,
         client_hint_name, client_hint_phone, note, status, expires_at
       ) VALUES (
-        ${token}, ${clinicId}::uuid, ${safeUserId}, 'STAGE1',
+        ${token}, ${clinicId}::uuid, ${safeUserId}, 'STAGE1', ${creditModality},
         ${categoria}, ${procedimento}, ${valorTratamento}, ${entrada},
         ${clientHintName}, ${clientHintPhone}, ${note}, 'OPEN', ${expiresAt.toISOString()}
       )

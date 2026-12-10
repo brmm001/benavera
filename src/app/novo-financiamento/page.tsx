@@ -1,22 +1,24 @@
 'use client';
 // app/novo-financiamento/page.tsx
-// Fluxo de novo financiamento — Etapa 1 com ficha completa (Dados Pessoais, RG, Benefício, Endereço e Referências)
+// Fluxo de novo financiamento:
+//   Etapa 1: escolha da modalidade (CLT/Consignado/FGTS/INSS ou Crédito Pessoal na Conta de Luz)
+//            + 5 dados básicos (CPF, nome, data de aniversário, telefone e e-mail) + tratamento/valores
+//   Etapa 2 (liberada pela Benavera): ficha cadastral completa + dados profissionais/bancários + documentos
 
 import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import BorrowerFieldsSection from '@/components/financiamentos/BorrowerFieldsSection';
 import ClientFillLinkModal from '@/components/financiamentos/ClientFillLinkModal';
 import {
-  createEmptyBorrowerForm,
-  formatCep,
+  CREDIT_MODALITY_OPTIONS,
   formatCpfCnpj,
   formatPhoneBR,
+  getCreditModalityInfo,
   normalizeDateInput,
-  validateStage2FinancingPayload,
-  type Stage2FinancingData,
+  validateStage1BasicPayload,
+  type CreditModality,
 } from '@/lib/financing-fields';
 
-type Step = 'patient' | 'treatment' | 'processing' | 'result';
+type Step = 'modality' | 'patient' | 'treatment' | 'processing' | 'result';
 
 interface PatientRow {
   id: string;
@@ -24,29 +26,8 @@ interface PatientRow {
   cpf: string;
   cpf_masked?: string;
   data_nascimento?: string | null;
-  sexo?: string | null;
-  estado_civil?: string | null;
-  nacionalidade?: string | null;
-  naturalidade?: string | null;
-  alfabetizado?: string | null;
-  telefone?: string | null;
   celular?: string | null;
   email?: string | null;
-  nome_mae?: string | null;
-  nome_pai?: string | null;
-  rg_numero?: string | null;
-  rg_orgao_emissor?: string | null;
-  rg_data_emissao?: string | null;
-  rg_estado?: string | null;
-  beneficio_matricula?: string | null;
-  cep?: string | null;
-  logradouro?: string | null;
-  numero?: string | null;
-  bairro?: string | null;
-  complemento?: string | null;
-  cidade?: string | null;
-  estado?: string | null;
-  referencias?: Array<{ nome: string; telefone: string; tipo: string }> | null;
 }
 
 const CATEGORIAS = [
@@ -63,76 +44,64 @@ const CATEGORIAS = [
 ];
 
 const PROCESSING_STEPS = [
-  { label: 'Validando ficha cadastral', delay: 400 },
-  { label: 'Registrando paciente e referências', delay: 1100 },
-  { label: 'Criando solicitação da Etapa 1', delay: 1900 },
-  { label: 'Encaminhando para análise Benavera', delay: 2700 },
+  { label: 'Validando modalidade e dados iniciais', delay: 350 },
+  { label: 'Registrando paciente para contato', delay: 1000 },
+  { label: 'Criando solicitação da Etapa 1', delay: 1750 },
+  { label: 'Encaminhando para análise Benavera', delay: 2450 },
 ];
 
 function parseCurrency(formatted: string): number {
   return parseFloat(formatted.replace(/[R$\s.]/g, '').replace(',', '.')) || 0;
 }
 
-function hydrateFormFromPatient(p: PatientRow): Stage2FinancingData {
-  const refs = Array.isArray(p.referencias) && p.referencias.length > 0
-    ? p.referencias.map(r => ({
-        nome: String(r?.nome || ''),
-        telefone: formatPhoneBR(String(r?.telefone || '')),
-        tipo: String(r?.tipo || ''),
-      }))
-    : [{ nome: '', telefone: '', tipo: '' }];
+const inputStyle: React.CSSProperties = {
+  width: '100%',
+  padding: '12px 14px',
+  border: '1.5px solid #e2e8f0',
+  borderRadius: '10px',
+  fontSize: '14.5px',
+  color: '#0f172a',
+  background: '#fff',
+  outline: 'none',
+  boxSizing: 'border-box',
+  fontFamily: 'inherit',
+};
 
-  return {
-    cpfCnpj: formatCpfCnpj(p.cpf || ''),
-    nome: p.nome || '',
-    dataNascimento: normalizeDateInput(p.data_nascimento),
-    sexo: p.sexo || '',
-    estadoCivil: p.estado_civil || '',
-    nacionalidade: p.nacionalidade || '',
-    naturalidade: p.naturalidade || '',
-    alfabetizado: p.alfabetizado || '',
-    telefone: formatPhoneBR(p.telefone || ''),
-    celular: formatPhoneBR(p.celular || ''),
-    email: p.email || '',
-    nomeMae: p.nome_mae || '',
-    nomePai: p.nome_pai || '',
-    rgNumero: p.rg_numero || '',
-    rgOrgaoEmissor: p.rg_orgao_emissor || '',
-    rgDataEmissao: normalizeDateInput(p.rg_data_emissao),
-    rgEstado: p.rg_estado || '',
-    beneficioMatricula: p.beneficio_matricula || '',
-    cep: formatCep(p.cep || ''),
-    logradouro: p.logradouro || '',
-    numero: p.numero || '',
-    bairro: p.bairro || '',
-    complemento: p.complemento || '',
-    cidade: p.cidade || '',
-    estado: p.estado || '',
-    referencias: refs,
-  };
-}
+const labelStyle: React.CSSProperties = {
+  display: 'block',
+  fontSize: '12.5px',
+  fontWeight: 700,
+  color: '#334155',
+  marginBottom: '6px',
+};
 
 export default function NovoFinanciamentoPage() {
   const router = useRouter();
-  const [step, setStep] = useState<Step>('patient');
+  const [step, setStep] = useState<Step>('modality');
+  const [creditModality, setCreditModality] = useState<CreditModality | null>(null);
+
   const [selectedPatientId, setSelectedPatientId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<PatientRow[]>([]);
   const [showDropdown, setShowDropdown] = useState(false);
   const searchTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Formulário completo do titular (Etapa 1)
-  const [borrowerForm, setBorrowerForm] = useState<Stage2FinancingData>(() => createEmptyBorrowerForm());
+  // Etapa 1: 5 campos essenciais
+  const [cpfCnpj, setCpfCnpj] = useState('');
+  const [nome, setNome] = useState('');
+  const [dataNascimento, setDataNascimento] = useState('');
+  const [celular, setCelular] = useState('');
+  const [email, setEmail] = useState('');
   const [formErrors, setFormErrors] = useState<string[]>([]);
 
-  // Form tratamento
+  // Tratamento e valores
   const [categoria, setCategoria] = useState('odontologia');
   const [procedimento, setProcedimento] = useState('');
   const [valorTratamento, setValorTratamento] = useState('');
   const [entrada, setEntrada] = useState('');
   const [consentAccepted, setConsentAccepted] = useState(false);
 
-  // Processamento
+  // Processamento e resultado
   const [processingSteps, setProcessingSteps] = useState<boolean[]>([false, false, false, false]);
   const [processingError, setProcessingError] = useState('');
   const [resultApplicationId, setResultApplicationId] = useState('');
@@ -142,6 +111,7 @@ export default function NovoFinanciamentoPage() {
   const valorTratamentoNum = parseCurrency(valorTratamento);
   const entradaNum = parseCurrency(entrada);
   const valorFinanciado = Math.max(0, valorTratamentoNum - entradaNum);
+  const modalityInfo = getCreditModalityInfo(creditModality);
 
   // Pré-carregar paciente se vier via ?patientId=...
   useEffect(() => {
@@ -154,15 +124,19 @@ export default function NovoFinanciamentoPage() {
           if (d.patients && d.patients[0]) {
             const p = d.patients[0] as PatientRow;
             setSelectedPatientId(p.id);
-            setSearchQuery(p.nome);
-            setBorrowerForm(hydrateFormFromPatient(p));
+            setSearchQuery(p.nome || '');
+            setCpfCnpj(formatCpfCnpj(p.cpf || ''));
+            setNome(p.nome || '');
+            setDataNascimento(normalizeDateInput(p.data_nascimento));
+            setCelular(formatPhoneBR(p.celular || ''));
+            setEmail(p.email || '');
           }
         })
         .catch(() => {});
     }
   }, []);
 
-  // Busca de pacientes cadastrados para pré-preenchimento
+  // Busca rápida de pacientes cadastrados
   useEffect(() => {
     if (searchQuery.trim().length < 2) {
       setSearchResults([]);
@@ -184,43 +158,50 @@ export default function NovoFinanciamentoPage() {
     };
   }, [searchQuery]);
 
+  function handleSelectModality(mod: CreditModality) {
+    setCreditModality(mod);
+    setFormErrors([]);
+    setStep('patient');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
   function handleContinueToTreatment() {
     setFormErrors([]);
-    const validation = validateStage2FinancingPayload(borrowerForm);
+    const validation = validateStage1BasicPayload({
+      creditModality,
+      cpfCnpj,
+      nome,
+      dataNascimento,
+      celular,
+      email,
+    });
     if (!validation.ok) {
       setFormErrors(validation.errors);
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
-    setBorrowerForm(validation.data);
+    setCpfCnpj(validation.data.cpfCnpj);
+    setNome(validation.data.nome);
+    setDataNascimento(validation.data.dataNascimento);
+    setCelular(validation.data.celular);
+    setEmail(validation.data.email);
     setStep('treatment');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
-  async function handleSavePatient(validated: Stage2FinancingData): Promise<string> {
-    const res = await fetch('/api/patients', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        patientId: selectedPatientId || undefined,
-        fullValidation: true,
-        ...validated,
-        cpf: validated.cpfCnpj,
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.id) {
-      throw new Error(data.error || 'Erro ao salvar cadastro do paciente.');
-    }
-    return String(data.id);
-  }
-
   async function handleSubmit() {
     if (!consentAccepted) return;
-    const validation = validateStage2FinancingPayload(borrowerForm);
+    const validation = validateStage1BasicPayload({
+      creditModality,
+      cpfCnpj,
+      nome,
+      dataNascimento,
+      celular,
+      email,
+    });
     if (!validation.ok) {
       setFormErrors(validation.errors);
-      setStep('patient');
+      setStep(creditModality ? 'patient' : 'modality');
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
@@ -240,13 +221,27 @@ export default function NovoFinanciamentoPage() {
     }
 
     try {
-      const patientId = await handleSavePatient(validation.data);
-
-      const res = await fetch('/api/applications', {
+      const patientRes = await fetch('/api/patients', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          patientId,
+          patientId: selectedPatientId || undefined,
+          stage1Basic: true,
+          ...validation.data,
+          cpf: validation.data.cpfCnpj,
+        }),
+      });
+      const patientData = await patientRes.json().catch(() => ({}));
+      if (!patientRes.ok || !patientData.id) {
+        throw new Error(patientData.error || 'Erro ao salvar cadastro inicial do paciente.');
+      }
+
+      const appRes = await fetch('/api/applications', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          patientId: String(patientData.id),
+          creditModality: validation.data.creditModality,
           categoria,
           procedimento,
           valorTratamento: valorTratamentoNum,
@@ -255,13 +250,13 @@ export default function NovoFinanciamentoPage() {
         }),
       });
 
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'Erro ao criar solicitação.');
+      const appData = await appRes.json().catch(() => ({}));
+      if (!appRes.ok) throw new Error(appData.error || 'Erro ao criar solicitação.');
 
-      setResultApplicationId(data.id);
-      setResultProtocol(data.protocol);
+      setResultApplicationId(appData.id);
+      setResultProtocol(appData.protocol);
 
-      setTimeout(() => setStep('result'), 3300);
+      setTimeout(() => setStep('result'), 3000);
     } catch (err) {
       setProcessingError(err instanceof Error ? err.message : 'Erro inesperado.');
       setStep('result');
@@ -310,9 +305,10 @@ export default function NovoFinanciamentoPage() {
         {/* Progress indicator */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           {[
-            { label: '1. Etapa 1 (Ficha completa)', active: step === 'patient' || step === 'treatment' },
-            { label: '2. Etapa 2 (+ Informações)', active: false },
-            { label: '3. Proposta', active: false },
+            { label: '1. Modalidade', active: step === 'modality' },
+            { label: '2. Dados iniciais', active: step === 'patient' },
+            { label: '3. Tratamento', active: step === 'treatment' },
+            { label: '4. Etapa 2 (Ficha + Docs)', active: false },
           ].map((s, i) => (
             <div key={s.label} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <span
@@ -324,24 +320,38 @@ export default function NovoFinanciamentoPage() {
               >
                 {s.label}
               </span>
-              {i < 2 && <span style={{ color: '#e2e8f0' }}>→</span>}
+              {i < 3 && <span style={{ color: '#e2e8f0' }}>→</span>}
             </div>
           ))}
         </div>
       </div>
 
       {/* Content */}
-      <div style={{ maxWidth: step === 'patient' ? '920px' : '680px', margin: '0 auto', padding: '36px 24px 64px' }}>
-        {/* ── STEP: PATIENT (FICHA COMPLETA ETAPA 1) ──────────────────── */}
-        {step === 'patient' && (
+      <div style={{ maxWidth: '760px', margin: '0 auto', padding: '36px 24px 64px' }}>
+        {/* ── STEP 1: MODALIDADE DE CRÉDITO ───────────────────────────── */}
+        {step === 'modality' && (
           <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '16px', flexWrap: 'wrap', marginBottom: '18px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '16px', flexWrap: 'wrap', marginBottom: '22px' }}>
               <div>
+                <span
+                  style={{
+                    display: 'inline-block',
+                    padding: '4px 10px',
+                    borderRadius: '20px',
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    background: '#eef2ff',
+                    color: '#4338ca',
+                    marginBottom: '8px',
+                  }}
+                >
+                  ETAPA 1 — TIPO DE CRÉDITO
+                </span>
                 <h2 style={{ margin: '0 0 8px', fontSize: '26px', fontWeight: '800', color: '#1c1d4c' }}>
-                  Etapa 1 — Ficha do Financiamento
+                  Qual modalidade de financiamento deseja solicitar?
                 </h2>
-                <p style={{ margin: 0, color: '#64748b', fontSize: '14px' }}>
-                  Preencha os dados cadastrais do titular ou envie o link para o próprio cliente preencher. Campos com <strong style={{ color: '#dc2626' }}>*</strong> são obrigatórios.
+                <p style={{ margin: 0, color: '#64748b', fontSize: '14.5px', lineHeight: 1.5 }}>
+                  Escolha uma das opções abaixo para iniciar o cadastro rápido da Etapa 1, ou envie o link para o próprio cliente preencher.
                 </p>
               </div>
               <button
@@ -365,30 +375,163 @@ export default function NovoFinanciamentoPage() {
               </button>
             </div>
 
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '18px', marginBottom: '24px' }}>
+              {CREDIT_MODALITY_OPTIONS.map(opt => {
+                const selected = creditModality === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => handleSelectModality(opt.value)}
+                    style={{
+                      textAlign: 'left',
+                      background: selected ? opt.badgeBg : '#fff',
+                      border: `2px solid ${selected ? opt.badgeColor : '#e2e8f0'}`,
+                      borderRadius: '16px',
+                      padding: '24px',
+                      cursor: 'pointer',
+                      fontFamily: 'inherit',
+                      boxShadow: selected
+                        ? '0 10px 28px rgba(79, 70, 229, 0.14)'
+                        : '0 2px 10px rgba(15, 23, 42, 0.04)',
+                      transition: 'all 0.18s ease',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                      gap: '14px',
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontSize: '32px', marginBottom: '12px' }}>{opt.icon}</div>
+                      <div style={{ fontSize: '18px', fontWeight: 800, color: '#1c1d4c', marginBottom: '8px', lineHeight: 1.3 }}>
+                        {opt.label}
+                      </div>
+                      <p style={{ margin: 0, fontSize: '13.5px', color: '#475569', lineHeight: 1.55 }}>
+                        {opt.description}
+                      </p>
+                    </div>
+                    <div
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        fontSize: '13.5px',
+                        fontWeight: 800,
+                        color: opt.badgeColor,
+                      }}
+                    >
+                      Selecionar esta modalidade →
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
             <div
               style={{
                 background: '#eef2ff',
                 border: '1px solid #c7d2fe',
                 borderRadius: '12px',
-                padding: '12px 16px',
-                marginBottom: '22px',
+                padding: '14px 16px',
                 fontSize: '13px',
                 color: '#3730a3',
-                lineHeight: 1.5,
+                lineHeight: 1.55,
               }}
             >
-              <strong>Financiamento em 2 etapas:</strong> após o envio desta Etapa 1, a equipe Benavera analisa a ficha e pode aprovar ou liberar a{' '}
-              <strong>Etapa 2</strong> solicitando informações complementares (renda, profissão, dados bancários e observações).
+              <strong>Como funciona agora (2 etapas rápidas):</strong> na <strong>Etapa 1</strong> você informa apenas a modalidade,
+              CPF, nome, data de aniversário, telefone e e-mail do paciente + valor do tratamento. Quando a análise liberar a{' '}
+              <strong>Etapa 2</strong>, abrimos a ficha completa (RG, endereço, referências, renda e dados bancários) junto com o envio de documentos.
+            </div>
+          </div>
+        )}
+
+        {/* ── STEP 2: DADOS BÁSICOS DO PACIENTE (5 CAMPOS) ────────────── */}
+        {step === 'patient' && (
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '14px', flexWrap: 'wrap', marginBottom: '18px' }}>
+              <div>
+                <h2 style={{ margin: '0 0 8px', fontSize: '26px', fontWeight: '800', color: '#1c1d4c' }}>
+                  Etapa 1 — Dados para contato
+                </h2>
+                <p style={{ margin: 0, color: '#64748b', fontSize: '14px' }}>
+                  Informe os dados básicos do cliente para iniciar a análise. Todos os campos abaixo são obrigatórios.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowClientLinkModal(true)}
+                style={{
+                  padding: '10px 16px',
+                  background: '#059669',
+                  color: '#fff',
+                  border: 'none',
+                  borderRadius: '10px',
+                  fontSize: '13px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  fontFamily: 'inherit',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                🔗 Enviar link p/ cliente
+              </button>
             </div>
 
-            {/* Busca rápida de paciente já cadastrado (pré-preenchimento opcional) */}
+            {/* Modalidade selecionada */}
+            {modalityInfo && (
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '12px',
+                  flexWrap: 'wrap',
+                  background: modalityInfo.badgeBg,
+                  border: `1.5px solid ${modalityInfo.badgeBorder}`,
+                  borderRadius: '12px',
+                  padding: '12px 16px',
+                  marginBottom: '20px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <span style={{ fontSize: '22px' }}>{modalityInfo.icon}</span>
+                  <div>
+                    <div style={{ fontSize: '11px', fontWeight: 800, color: modalityInfo.badgeColor, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                      Modalidade selecionada
+                    </div>
+                    <div style={{ fontSize: '14.5px', fontWeight: 800, color: '#1c1d4c' }}>
+                      {modalityInfo.label}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStep('modality')}
+                  style={{
+                    padding: '6px 12px',
+                    background: '#fff',
+                    border: `1px solid ${modalityInfo.badgeBorder}`,
+                    borderRadius: '8px',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    color: modalityInfo.badgeColor,
+                    cursor: 'pointer',
+                    fontFamily: 'inherit',
+                  }}
+                >
+                  Alterar modalidade
+                </button>
+              </div>
+            )}
+
+            {/* Busca rápida de paciente já cadastrado (opcional) */}
             <div
               style={{
                 background: '#fff',
                 border: '1px solid #e2e8f0',
                 borderRadius: '14px',
                 padding: '16px 20px',
-                marginBottom: '22px',
+                marginBottom: '20px',
               }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '8px', flexWrap: 'wrap' }}>
@@ -401,7 +544,11 @@ export default function NovoFinanciamentoPage() {
                     onClick={() => {
                       setSelectedPatientId(null);
                       setSearchQuery('');
-                      setBorrowerForm(createEmptyBorrowerForm());
+                      setCpfCnpj('');
+                      setNome('');
+                      setDataNascimento('');
+                      setCelular('');
+                      setEmail('');
                     }}
                     style={{
                       background: 'none',
@@ -420,21 +567,12 @@ export default function NovoFinanciamentoPage() {
               <div style={{ position: 'relative' }}>
                 <input
                   type="text"
-                  placeholder="Digite nome, CPF/CNPJ ou celular para buscar…"
+                  placeholder="Digite nome, CPF ou celular para buscar…"
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
                   onFocus={() => searchResults.length > 0 && setShowDropdown(true)}
                   onBlur={() => setTimeout(() => setShowDropdown(false), 200)}
-                  style={{
-                    width: '100%',
-                    padding: '10px 14px',
-                    border: '1.5px solid #e2e8f0',
-                    borderRadius: '8px',
-                    fontSize: '14px',
-                    outline: 'none',
-                    boxSizing: 'border-box',
-                    fontFamily: 'inherit',
-                  }}
+                  style={inputStyle}
                 />
                 {showDropdown && searchResults.length > 0 && (
                   <div
@@ -459,7 +597,11 @@ export default function NovoFinanciamentoPage() {
                         onClick={() => {
                           setSelectedPatientId(p.id);
                           setSearchQuery(p.nome);
-                          setBorrowerForm(hydrateFormFromPatient(p));
+                          setCpfCnpj(formatCpfCnpj(p.cpf || ''));
+                          setNome(p.nome || '');
+                          setDataNascimento(normalizeDateInput(p.data_nascimento));
+                          setCelular(formatPhoneBR(p.celular || ''));
+                          setEmail(p.email || '');
                           setShowDropdown(false);
                           setFormErrors([]);
                         }}
@@ -481,14 +623,8 @@ export default function NovoFinanciamentoPage() {
                   </div>
                 )}
               </div>
-              {selectedPatientId && (
-                <p style={{ margin: '8px 0 0', fontSize: '12px', color: '#059669', fontWeight: 600 }}>
-                  ✓ Dados carregados do cadastro existente. Revise e complete os campos obrigatórios abaixo.
-                </p>
-              )}
             </div>
 
-            {/* Erros de validação */}
             {formErrors.length > 0 && (
               <div
                 style={{
@@ -501,7 +637,7 @@ export default function NovoFinanciamentoPage() {
                   fontSize: '13px',
                 }}
               >
-                <p style={{ margin: '0 0 6px', fontWeight: 700 }}>Preencha os campos obrigatórios abaixo antes de continuar:</p>
+                <p style={{ margin: '0 0 6px', fontWeight: 700 }}>Preencha os campos obrigatórios abaixo:</p>
                 <ul style={{ margin: 0, paddingLeft: '18px' }}>
                   {formErrors.map((err, i) => (
                     <li key={i} style={{ marginBottom: '2px' }}>{err}</li>
@@ -510,50 +646,126 @@ export default function NovoFinanciamentoPage() {
               </div>
             )}
 
-            {/* Formulário completo (Dados Pessoais, RG, Benefício, Endereço Residencial, Referências) */}
+            {/* Formulário enxuto da Etapa 1 (5 campos) */}
             <div
               style={{
                 background: '#fff',
                 border: '1px solid #e2e8f0',
                 borderRadius: '16px',
-                padding: '28px',
+                padding: '26px',
                 boxShadow: '0 2px 10px rgba(15,23,42,0.03)',
-                marginBottom: '24px',
+                marginBottom: '22px',
               }}
             >
-              <BorrowerFieldsSection form={borrowerForm} onChange={setBorrowerForm} />
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '16px' }}>
+                <div>
+                  <label style={labelStyle}>CPF <span style={{ color: '#dc2626' }}>*</span></label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="000.000.000-00"
+                    value={cpfCnpj}
+                    onChange={e => setCpfCnpj(formatCpfCnpj(e.target.value))}
+                    style={inputStyle}
+                  />
+                </div>
+
+                <div>
+                  <label style={labelStyle}>Nome completo <span style={{ color: '#dc2626' }}>*</span></label>
+                  <input
+                    type="text"
+                    placeholder="Nome completo do paciente"
+                    value={nome}
+                    onChange={e => setNome(e.target.value)}
+                    style={inputStyle}
+                  />
+                </div>
+
+                <div>
+                  <label style={labelStyle}>Data de aniversário <span style={{ color: '#dc2626' }}>*</span></label>
+                  <input
+                    type="date"
+                    value={dataNascimento}
+                    onChange={e => setDataNascimento(e.target.value)}
+                    style={inputStyle}
+                  />
+                </div>
+
+                <div>
+                  <label style={labelStyle}>Telefone / WhatsApp para contato <span style={{ color: '#dc2626' }}>*</span></label>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    placeholder="(00) 00000-0000"
+                    value={celular}
+                    onChange={e => setCelular(formatPhoneBR(e.target.value))}
+                    style={inputStyle}
+                  />
+                </div>
+
+                <div style={{ gridColumn: '1 / -1' }}>
+                  <label style={labelStyle}>E-mail para contato <span style={{ color: '#dc2626' }}>*</span></label>
+                  <input
+                    type="email"
+                    placeholder="cliente@email.com"
+                    value={email}
+                    onChange={e => setEmail(e.target.value)}
+                    style={inputStyle}
+                  />
+                </div>
+              </div>
             </div>
 
-            <button
-              type="button"
-              onClick={handleContinueToTreatment}
-              style={{
-                width: '100%',
-                padding: '15px',
-                background: 'linear-gradient(135deg, #6370f1, #4040ca)',
-                color: 'white',
-                border: 'none',
-                borderRadius: '10px',
-                fontSize: '15px',
-                fontWeight: '700',
-                cursor: 'pointer',
-                fontFamily: 'inherit',
-                boxShadow: '0 4px 16px rgba(99,112,241,0.35)',
-              }}
-            >
-              Continuar para Tratamento e Valores →
-            </button>
+            <div style={{ display: 'flex', gap: '12px' }}>
+              <button
+                type="button"
+                onClick={() => setStep('modality')}
+                style={{
+                  padding: '14px 20px',
+                  background: '#fff',
+                  border: '1.5px solid #e2e8f0',
+                  borderRadius: '10px',
+                  fontSize: '14.5px',
+                  fontWeight: 600,
+                  color: '#64748b',
+                  cursor: 'pointer',
+                  fontFamily: 'inherit',
+                }}
+              >
+                ← Modalidade
+              </button>
+              <button
+                type="button"
+                onClick={handleContinueToTreatment}
+                style={{
+                  flex: 1,
+                  padding: '15px',
+                  background: 'linear-gradient(135deg, #6370f1, #4040ca)',
+                  color: 'white',
+                  border: 'none',
+                  borderRadius: '10px',
+                  fontSize: '15px',
+                  fontWeight: '700',
+                  cursor: 'pointer',
+                  fontFamily: 'inherit',
+                  boxShadow: '0 4px 16px rgba(99,112,241,0.35)',
+                }}
+              >
+                Continuar para Tratamento e Valores →
+              </button>
+            </div>
           </div>
         )}
 
-        {/* ── STEP: TREATMENT ───────────────────────────── */}
+        {/* ── STEP 3: TRATAMENTO E VALORES ────────────────────────────── */}
         {step === 'treatment' && (
           <div>
             <h2 style={{ margin: '0 0 8px', fontSize: '26px', fontWeight: '800', color: '#1c1d4c' }}>
               Detalhes do tratamento
             </h2>
-            <p style={{ margin: '0 0 28px', color: '#64748b' }}>
-              Titular: <strong>{borrowerForm.nome}</strong> · {borrowerForm.cpfCnpj}
+            <p style={{ margin: '0 0 22px', color: '#64748b', fontSize: '14px' }}>
+              Titular: <strong>{nome}</strong> · {cpfCnpj}
+              {modalityInfo ? ` · ${modalityInfo.icon} ${modalityInfo.shortLabel}` : ''}
             </p>
 
             <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '16px', padding: '24px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -698,14 +910,14 @@ export default function NovoFinanciamentoPage() {
           </div>
         )}
 
-        {/* ── STEP: PROCESSING ──────────────────────────── */}
+        {/* ── STEP 4: PROCESSING ──────────────────────────────────────── */}
         {step === 'processing' && (
           <div style={{ textAlign: 'center', padding: '40px 0' }}>
             <div style={{ width: '64px', height: '64px', margin: '0 auto 24px', background: 'linear-gradient(135deg, #6370f1, #4040ca)', borderRadius: '16px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <span style={{ fontSize: '28px', color: 'white' }}>◎</span>
             </div>
             <h2 style={{ margin: '0 0 8px', fontSize: '22px', fontWeight: '800', color: '#1c1d4c' }}>
-              Enviando ficha da Etapa 1…
+              Enviando Etapa 1…
             </h2>
             <p style={{ margin: '0 0 40px', color: '#64748b' }}>Isso leva apenas alguns instantes.</p>
 
@@ -724,7 +936,7 @@ export default function NovoFinanciamentoPage() {
           </div>
         )}
 
-        {/* ── STEP: RESULT ──────────────────────────────── */}
+        {/* ── STEP 5: RESULT ──────────────────────────────────────────── */}
         {step === 'result' && (
           <div style={{ textAlign: 'center' }}>
             {processingError ? (
@@ -752,7 +964,7 @@ export default function NovoFinanciamentoPage() {
                   Etapa 1 enviada com sucesso!
                 </h2>
                 <p style={{ color: '#64748b', marginBottom: '8px' }}>
-                  Ficha cadastral completa registrada para análise da Benavera.
+                  Solicitação registrada{modalityInfo ? ` (${modalityInfo.shortLabel})` : ''} para pré-análise da Benavera.
                 </p>
                 <div style={{ display: 'inline-block', background: '#f0f4ff', borderRadius: '8px', padding: '8px 16px', marginBottom: '20px' }}>
                   <span style={{ fontSize: '16px', fontWeight: '700', color: '#4040ca', fontFamily: 'monospace' }}>
@@ -768,8 +980,8 @@ export default function NovoFinanciamentoPage() {
                   <strong>recebimento de SMS</strong> no celular cadastrado ao finalizar o processo para confirmação e assinatura.
                 </div>
                 <p style={{ color: '#64748b', fontSize: '13.5px', maxWidth: '480px', margin: '0 auto 32px', lineHeight: 1.55 }}>
-                  Assim que a equipe Benavera liberar a <strong>Etapa 1</strong>, se forem necessárias informações adicionais, a{' '}
-                  <strong>Etapa 2 (+ infos)</strong> ficará disponível diretamente na tela desta solicitação.
+                  Assim que a equipe Benavera liberar a <strong>Etapa 1</strong>, a{' '}
+                  <strong>Etapa 2 (ficha completa + documentos)</strong> ficará disponível diretamente na tela desta solicitação (ou via link para o cliente preencher).
                 </p>
                 <div style={{ display: 'flex', gap: '12px', justifyContent: 'center', flexWrap: 'wrap' }}>
                   <button
@@ -791,10 +1003,15 @@ export default function NovoFinanciamentoPage() {
                   </button>
                   <button
                     onClick={() => {
-                      setStep('patient');
+                      setStep('modality');
+                      setCreditModality(null);
                       setSelectedPatientId(null);
                       setSearchQuery('');
-                      setBorrowerForm(createEmptyBorrowerForm());
+                      setCpfCnpj('');
+                      setNome('');
+                      setDataNascimento('');
+                      setCelular('');
+                      setEmail('');
                       setFormErrors([]);
                       setCategoria('odontologia');
                       setProcedimento('');
@@ -829,12 +1046,13 @@ export default function NovoFinanciamentoPage() {
       <ClientFillLinkModal
         open={showClientLinkModal}
         onClose={() => setShowClientLinkModal(false)}
+        defaultCreditModality={creditModality || ''}
         defaultCategoria={categoria}
         defaultProcedimento={procedimento}
         defaultValor={valorTratamento}
         defaultEntrada={entrada}
-        defaultClientName={borrowerForm.nome}
-        defaultClientPhone={borrowerForm.celular}
+        defaultClientName={nome}
+        defaultClientPhone={celular}
       />
     </div>
   );

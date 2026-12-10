@@ -4,7 +4,7 @@ import { getSession, isBenaveraStaff } from '@/lib/auth';
 import { sql } from '@/lib/benavera-db';
 import { createApplication, NewApplicationsBlockedError } from '@/lib/application-service';
 import { reconcilePendingNewFinancingAlertsThrottled } from '@/lib/email-reports';
-import { maskCpfCnpj } from '@/lib/financing-fields';
+import { maskCpfCnpj, normalizeCreditModality } from '@/lib/financing-fields';
 
 function maskCpfIfNeeded(cpf: unknown): string {
   return maskCpfCnpj(cpf);
@@ -127,7 +127,8 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json();
-    const { patientId, categoria, procedimento, valorTratamento, entrada, consentAccepted } = body;
+    const { patientId, categoria, procedimento, valorTratamento, entrada, consentAccepted, creditModality } = body;
+    const normalizedModality = normalizeCreditModality(creditModality);
 
     if (!consentAccepted) {
       return NextResponse.json({ error: 'Consentimento obrigatório.' }, { status: 400 });
@@ -195,6 +196,7 @@ export async function POST(request: NextRequest) {
       createdByUserId: session.userId,
       consentIp: ip,
       origin: 'CLINIC_PANEL',
+      creditModality: normalizedModality,
     });
 
     after(async () => {

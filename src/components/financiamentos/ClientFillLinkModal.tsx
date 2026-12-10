@@ -3,7 +3,7 @@
 // Modal para gerar, copiar e enviar por WhatsApp o link para o cliente preencher o financiamento sozinho
 
 import { useState, useEffect, useCallback } from 'react';
-import { formatPhoneBR } from '@/lib/financing-fields';
+import { CREDIT_MODALITY_OPTIONS, formatPhoneBR } from '@/lib/financing-fields';
 
 const CATEGORIAS = [
   { value: 'odontologia', label: 'Odontologia' },
@@ -76,6 +76,7 @@ function parseCurrency(formatted: string): number {
 export default function ClientFillLinkModal({
   open,
   onClose,
+  defaultCreditModality = '',
   defaultCategoria = 'odontologia',
   defaultProcedimento = '',
   defaultValor = '',
@@ -85,6 +86,7 @@ export default function ClientFillLinkModal({
 }: {
   open: boolean;
   onClose: () => void;
+  defaultCreditModality?: string;
   defaultCategoria?: string;
   defaultProcedimento?: string;
   defaultValor?: string;
@@ -92,6 +94,7 @@ export default function ClientFillLinkModal({
   defaultClientName?: string;
   defaultClientPhone?: string;
 }) {
+  const [creditModality, setCreditModality] = useState(defaultCreditModality);
   const [clientName, setClientName] = useState(defaultClientName);
   const [clientPhone, setClientPhone] = useState(defaultClientPhone);
   const [categoria, setCategoria] = useState(defaultCategoria);
@@ -119,6 +122,7 @@ export default function ClientFillLinkModal({
 
   useEffect(() => {
     if (!open) return;
+    setCreditModality(defaultCreditModality || '');
     setClientName(defaultClientName);
     setClientPhone(defaultClientPhone);
     setCategoria(defaultCategoria || 'odontologia');
@@ -127,7 +131,7 @@ export default function ClientFillLinkModal({
     setEntradaStr(defaultEntrada);
     setError(null);
     loadRecent();
-  }, [open, defaultCategoria, defaultProcedimento, defaultValor, defaultEntrada, defaultClientName, defaultClientPhone, loadRecent]);
+  }, [open, defaultCreditModality, defaultCategoria, defaultProcedimento, defaultValor, defaultEntrada, defaultClientName, defaultClientPhone, loadRecent]);
 
   if (!open) return null;
 
@@ -141,6 +145,7 @@ export default function ClientFillLinkModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           mode: 'STAGE1',
+          creditModality: creditModality || undefined,
           clientName: clientName.trim() || undefined,
           clientPhone: clientPhone.trim() || undefined,
           categoria,
@@ -284,6 +289,17 @@ export default function ClientFillLinkModal({
         {/* Formulário para gerar link */}
         <form onSubmit={handleGenerate} style={{ marginBottom: '22px' }}>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px', marginBottom: '12px' }}>
+            <div style={{ gridColumn: '1 / -1' }}>
+              <label style={labelStyle}>Modalidade de crédito (opcional)</label>
+              <select value={creditModality} onChange={e => setCreditModality(e.target.value)} style={inputStyle}>
+                <option value="">Deixar o cliente escolher ao abrir o link</option>
+                {CREDIT_MODALITY_OPTIONS.map(m => (
+                  <option key={m.value} value={m.value}>
+                    {m.icon} {m.label}
+                  </option>
+                ))}
+              </select>
+            </div>
             <div>
               <label style={labelStyle}>Nome do cliente (opcional)</label>
               <input type="text" placeholder="Ex: Maria Silva" value={clientName} onChange={e => setClientName(e.target.value)} style={inputStyle} />

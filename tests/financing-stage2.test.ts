@@ -5,6 +5,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ALFABETIZADO_OPTIONS,
+  CREDIT_MODALITY_OPTIONS,
   ESTADO_CIVIL_OPTIONS,
   NACIONALIDADE_OPTIONS,
   ORGAO_EMISSOR_OPTIONS,
@@ -16,9 +17,13 @@ import {
   formatCep,
   formatCpfCnpj,
   formatPhoneBR,
+  getCreditModalityInfo,
+  getCreditModalityLabel,
   getStageBadgeInfo,
   isValidCpfCnpjLength,
   maskCpfCnpj,
+  normalizeCreditModality,
+  validateStage1BasicPayload,
   validateStage2ComplementaryPayload,
   validateStage2FinancingPayload,
 } from '../src/lib/financing-fields';
@@ -260,6 +265,8 @@ describe('Documentos da Etapa 2 — Validação, Sanitização e Chaves de Stora
     assert.equal(MAX_STAGE2_DOC_BYTES, 4 * 1024 * 1024);
 
     assert.equal(normalizeStage2DocType('rg_cnh_frente'), 'RG_CNH_FRENTE');
+    assert.equal(normalizeStage2DocType('conta_luz'), 'CONTA_LUZ');
+    assert.equal(getStage2DocTypeLabel('CONTA_LUZ'), 'Fatura / Conta de Luz (Energia)');
     assert.equal(normalizeStage2DocType('tipo_invalido'), 'OUTRO');
     assert.equal(getStage2DocTypeLabel('COMPROVANTE_RENDA'), 'Comprovante de Renda / Holerite');
 
@@ -296,5 +303,54 @@ describe('Documentos da Etapa 2 — Validação, Sanitização e Chaves de Stora
       deriveUploaderLabel({ uploaded_by: 'user-2', uploader_name: 'Dra. Ana', uploader_role: 'CLINIC_ADMIN' }),
       { label: 'Clínica (Dra. Ana)', isClient: false }
     );
+  });
+});
+
+describe('Etapa 1 Simplificada — Modalidade de Crédito e 5 Dados Básicos', () => {
+  it('oferece as 2 modalidades oficiais e normaliza labels corretamente', () => {
+    assert.equal(CREDIT_MODALITY_OPTIONS.length, 2);
+    assert.equal(normalizeCreditModality('clt_consignado_fgts_inss'), 'CLT_CONSIGNADO_FGTS_INSS');
+    assert.equal(normalizeCreditModality('CREDITO_PESSOAL_CONTA_LUZ'), 'CREDITO_PESSOAL_CONTA_LUZ');
+    assert.equal(normalizeCreditModality('invalida'), null);
+    assert.equal(getCreditModalityLabel('CLT_CONSIGNADO_FGTS_INSS'), 'Crédito CLT / Consignado / FGTS / INSS');
+    assert.equal(getCreditModalityInfo('CREDITO_PESSOAL_CONTA_LUZ')?.shortLabel, 'Crédito Pessoal (Conta de Luz)');
+  });
+
+  it('valida Etapa 1 exigindo modalidade + CPF, nome, data de aniversário, telefone e e-mail (sem exigir RG/endereço)', () => {
+    const missing = validateStage1BasicPayload({});
+    assert.equal(missing.ok, false);
+    if (!missing.ok) {
+      assert.equal(missing.errors.length, 6);
+    }
+
+    const okClt = validateStage1BasicPayload({
+      creditModality: 'CLT_CONSIGNADO_FGTS_INSS',
+      cpfCnpj: '12345678901',
+      nome: 'João da Silva',
+      dataNascimento: '1988-07-15',
+      celular: '11988887777',
+      email: 'JOAO@EXEMPLO.COM',
+    });
+    assert.equal(okClt.ok, true);
+    if (okClt.ok) {
+      assert.equal(okClt.data.creditModality, 'CLT_CONSIGNADO_FGTS_INSS');
+      assert.equal(okClt.data.cpfCnpj, '123.456.789-01');
+      assert.equal(okClt.data.celular, '(11) 98888-7777');
+      assert.equal(okClt.data.email, 'joao@exemplo.com');
+    }
+
+    const okLuz = validateStage1BasicPayload({
+      creditModality: 'CREDITO_PESSOAL_CONTA_LUZ',
+      cpf: '98765432100',
+      nome: 'Maria Souza',
+      data_nascimento: '1992-03-22',
+      telefone: '21999990000',
+      email: 'maria@exemplo.com.br',
+    });
+    assert.equal(okLuz.ok, true);
+    if (okLuz.ok) {
+      assert.equal(okLuz.data.creditModality, 'CREDITO_PESSOAL_CONTA_LUZ');
+      assert.equal(okLuz.data.cpfCnpj, '987.654.321-00');
+    }
   });
 });

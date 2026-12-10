@@ -7,7 +7,7 @@ import KonsigaOperationalPanel from '@/components/partners/KonsigaOperationalPan
 import Stage2CreditForm from '@/components/financiamentos/Stage2CreditForm';
 import Stage2DocumentsPanel from '@/components/financiamentos/Stage2DocumentsPanel';
 import Stage2SummaryCard from '@/components/financiamentos/Stage2SummaryCard';
-import { getStageBadgeInfo } from '@/lib/financing-fields';
+import { getCreditModalityInfo, getStageBadgeInfo } from '@/lib/financing-fields';
 import type { Stage2DocumentDTO } from '@/lib/stage2-documents';
 
 const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string }> = {
@@ -193,6 +193,7 @@ export default function AdminSolicitacaoDetailPage() {
   const documents: Stage2DocumentDTO[] = Array.isArray(data.documents) ? data.documents : [];
   const st = STATUS_CONFIG[app.status] || { label: app.status, color: '#64748b', bg: '#f1f5f9' };
   const stageBadge = getStageBadgeInfo(app.credit_stage, app.stage2_status);
+  const modalityInfo = getCreditModalityInfo(app.credit_modality);
   const stage2Status = String(app.stage2_status || 'NOT_REQUESTED');
   const elapsed = Math.floor((Date.now() - new Date(app.created_at).getTime()) / 60000);
 
@@ -241,6 +242,11 @@ export default function AdminSolicitacaoDetailPage() {
             <span style={{ padding: '4px 12px', borderRadius: '20px', fontSize: '12px', fontWeight: '700', color: stageBadge.color, background: stageBadge.bg, border: `1px solid ${stageBadge.border}` }}>
               {stageBadge.label}
             </span>
+            {modalityInfo && (
+              <span style={{ padding: '4px 12px', borderRadius: '20px', fontSize: '12px', fontWeight: '700', color: modalityInfo.badgeColor, background: modalityInfo.badgeBg, border: `1px solid ${modalityInfo.badgeBorder}` }}>
+                {modalityInfo.icon} {modalityInfo.shortLabel}
+              </span>
+            )}
             {elapsed > 15 && isActive && (
               <span style={{ padding: '4px 10px', borderRadius: '20px', fontSize: '12px', fontWeight: '700', color: '#dc2626', background: '#fef2f2', border: '1px solid #fca5a5' }}>
                 ⚠ SLA: {elapsed}min
@@ -277,7 +283,10 @@ export default function AdminSolicitacaoDetailPage() {
               <div>
                 <div style={{ fontSize: '11.5px', color: 'rgba(255,255,255,0.65)' }}>Procedimento / Categoria</div>
                 <div style={{ fontSize: '14px', fontWeight: '700', marginTop: '4px' }}>{app.procedimento || '—'}</div>
-                <div style={{ fontSize: '11.5px', color: '#c7d2fe' }}>{app.categoria || '—'}</div>
+                <div style={{ fontSize: '11.5px', color: '#c7d2fe' }}>
+                  {app.categoria || '—'}
+                  {modalityInfo ? ` · ${modalityInfo.icon} ${modalityInfo.shortLabel}` : ''}
+                </div>
               </div>
             </div>
           </div>
@@ -589,14 +598,14 @@ export default function AdminSolicitacaoDetailPage() {
                 {stage2Status === 'NOT_REQUESTED' && (
                   <>
                     <p style={{ margin: '0 0 10px', fontSize: '12px', color: '#4338ca', lineHeight: 1.45 }}>
-                      Libere a Etapa 1 para pedir à clínica a Etapa 2 com informações complementares (renda mensal, profissão, vínculo, dados bancários e observações).
+                      Libere a Etapa 1 para pedir à clínica/cliente a Etapa 2 com ficha cadastral completa, dados profissionais/renda, dados bancários e envio de documentos.
                     </p>
                     <button
                       onClick={() => action('request_stage2', { note: stage2Instruction || note })}
                       disabled={actionLoading}
                       style={{ width: '100%', padding: '10px', background: '#4338ca', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: '700', fontFamily: 'inherit', marginBottom: '6px' }}
                     >
-                      📋 Liberar Etapa 1 e pedir Etapa 2 (+ infos)
+                      📋 Liberar Etapa 1 e pedir Etapa 2 (ficha + docs)
                     </button>
                   </>
                 )}

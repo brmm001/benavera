@@ -15,8 +15,12 @@ import {
   validateStage2ExtraOnlyPayload,
 } from '@/lib/client-financing-link';
 import {
+  formatCpfCnpj,
+  formatPhoneBR,
+  normalizeCreditModality,
+  normalizeDateInput,
+  validateStage1BasicPayload,
   validateStage2ComplementaryPayload,
-  validateStage2FinancingPayload,
 } from '@/lib/financing-fields';
 import {
   deriveUploaderLabel,
@@ -40,6 +44,7 @@ async function loadLinkContext(token: string) {
       a.patient_id AS app_patient_id,
       a.categoria AS app_categoria,
       a.procedimento AS app_procedimento,
+      a.credit_modality AS app_credit_modality,
       a.valor_tratamento AS app_valor_tratamento,
       a.entrada AS app_entrada,
       a.valor_financiado AS app_valor_financiado,
@@ -152,6 +157,7 @@ export async function GET(
       return NextResponse.json(
         {
           activeStage: 'STAGE1',
+          creditModality: normalizeCreditModality(row.credit_modality),
           clinicNome: String(row.clinic_nome || 'Clínica Parceira'),
           clinicCidade: row.clinic_cidade ? String(row.clinic_cidade) : null,
           clinicEstado: row.clinic_estado ? String(row.clinic_estado) : null,
@@ -201,6 +207,7 @@ export async function GET(
         {
           activeStage: 'STAGE2',
           protocol: String(row.app_protocol || ''),
+          creditModality: normalizeCreditModality(row.app_credit_modality ?? row.credit_modality),
           clinicNome: String(row.clinic_nome || 'Clínica Parceira'),
           procedimento: String(row.app_procedimento || row.procedimento || ''),
           valorTratamento: Number(row.app_valor_tratamento || row.valor_tratamento || 0),
@@ -209,6 +216,15 @@ export async function GET(
           clientFirstName: firstName,
           stage2Note: row.app_stage2_note ? String(row.app_stage2_note) : (row.note ? String(row.note) : null),
           needsBorrowerFicha,
+          borrowerPrefill: needsBorrowerFicha
+            ? {
+                cpfCnpj: row.patient_cpf ? formatCpfCnpj(String(row.patient_cpf)) : '',
+                nome: row.patient_nome ? String(row.patient_nome) : '',
+                dataNascimento: normalizeDateInput(row.patient_nasc),
+                celular: row.patient_celular ? formatPhoneBR(String(row.patient_celular)) : '',
+                email: row.patient_email ? String(row.patient_email) : '',
+              }
+            : null,
           existingDocuments,
           expiresAt: row.expires_at,
         },
@@ -264,7 +280,7 @@ export async function POST(
     const hasSubmittedApp = Boolean(row.application_id);
     const stage2Pending = hasSubmittedApp && String(row.app_stage2_status || '') === 'PENDING';
 
-    // ── SUBMISSÃO DA ETAPA 1 PELO PRÓPRIO CLIENTE ──────────────────────────
+    // ── SUBMISSÃO DA ETAPA 1 PELO PRÓPRIO CLIENTE (MODALIDADE + 5 DADOS BÁSICOS) ──
     if (!hasSubmittedApp && String(row.mode) === 'STAGE1') {
       if (!body.consentAccepted) {
         return NextResponse.json(
@@ -273,7 +289,11 @@ export async function POST(
         );
       }
 
-      const validation = validateStage2FinancingPayload(body.borrower || body);
+      const rawStage1 = {
+        ...(body.borrower && typeof body.borrower === 'object' ? body.borrower : body),
+        creditModality: body.creditModality ?? body.borrower?.creditModality ?? row.credit_modality,
+      };
+      const validation = validateStage1BasicPayload(rawStage1);
       if (!validation.ok) {
         return NextResponse.json(
           { error: validation.errors[0], errors: validation.errors },
@@ -297,9 +317,7 @@ export async function POST(
         );
       }
 
-      const referenciasJson = JSON.stringify(d.referencias);
-
-      // Upsert do paciente na clínica com todos os campos da ficha
+      // Upsert do paciente na clínica com os 5 dados iniciais da Etapa 1 (preservando dados já cadastrados)
       const existingPatient = await sql`
         SELECT id FROM patients WHERE clinic_id = ${clinicId}::uuid AND cpf = ${d.cpfCnpj} LIMIT 1
       `;
@@ -312,46 +330,17 @@ export async function POST(
           SET
             nome = ${d.nome},
             data_nascimento = ${d.dataNascimento}::date,
-            sexo = ${d.sexo},
-            estado_civil = ${d.estadoCivil || null},
-            nacionalidade = ${d.nacionalidade},
-            naturalidade = ${d.naturalidade},
-            alfabetizado = ${d.alfabetizado},
-            telefone = ${d.telefone || null},
             celular = ${d.celular},
             email = ${d.email},
-            nome_mae = ${d.nomeMae},
-            nome_pai = ${d.nomePai || null},
-            rg_numero = ${d.rgNumero},
-            rg_orgao_emissor = ${d.rgOrgaoEmissor},
-            rg_data_emissao = ${d.rgDataEmissao}::date,
-            rg_estado = ${d.rgEstado},
-            beneficio_matricula = ${d.beneficioMatricula},
-            cep = ${d.cep},
-            logradouro = ${d.logradouro},
-            numero = ${d.numero},
-            bairro = ${d.bairro},
-            complemento = ${d.complemento || null},
-            cidade = ${d.cidade},
-            estado = ${d.estado},
-            referencias = ${referenciasJson}::jsonb,
             updated_at = NOW()
           WHERE id = ${patientId}::uuid AND clinic_id = ${clinicId}::uuid
         `;
       } else {
         const insertedPatient = await sql`
           INSERT INTO patients (
-            clinic_id, nome, cpf, data_nascimento, sexo, estado_civil,
-            nacionalidade, naturalidade, alfabetizado, telefone, celular, email,
-            nome_mae, nome_pai, rg_numero, rg_orgao_emissor, rg_data_emissao, rg_estado,
-            beneficio_matricula, cep, logradouro, numero, bairro, complemento,
-            cidade, estado, referencias
+            clinic_id, nome, cpf, data_nascimento, celular, email
           ) VALUES (
-            ${clinicId}::uuid, ${d.nome}, ${d.cpfCnpj}, ${d.dataNascimento}::date, ${d.sexo}, ${d.estadoCivil || null},
-            ${d.nacionalidade}, ${d.naturalidade}, ${d.alfabetizado}, ${d.telefone || null}, ${d.celular}, ${d.email},
-            ${d.nomeMae}, ${d.nomePai || null}, ${d.rgNumero}, ${d.rgOrgaoEmissor}, ${d.rgDataEmissao}::date, ${d.rgEstado},
-            ${d.beneficioMatricula}, ${d.cep}, ${d.logradouro}, ${d.numero}, ${d.bairro}, ${d.complemento || null},
-            ${d.cidade}, ${d.estado}, ${referenciasJson}::jsonb
+            ${clinicId}::uuid, ${d.nome}, ${d.cpfCnpj}, ${d.dataNascimento}::date, ${d.celular}, ${d.email}
           )
           RETURNING id
         `;
@@ -368,6 +357,7 @@ export async function POST(
         createdByUserId: row.created_by_user_id ? String(row.created_by_user_id) : null,
         consentIp: ip,
         origin: 'CLIENT_LINK',
+        creditModality: d.creditModality,
       });
 
       after(async () => {

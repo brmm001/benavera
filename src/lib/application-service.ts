@@ -6,7 +6,9 @@ import type { ApplicationStatus, InternalDecision } from './benavera-db';
 import { isBenaveraStaff, type SessionPayload } from './auth';
 import { notifyApplicationStatusEmails, notifyNewFinancingAdminAlerts } from './email-reports';
 import {
+  normalizeCreditModality,
   validateStage2ComplementaryPayload,
+  type CreditModality,
   type Stage2FinancingData,
 } from './financing-fields';
 
@@ -91,6 +93,7 @@ export async function createApplication(data: {
   createdByUserId?: string | null;
   consentIp?: string;
   origin?: 'CLINIC_PANEL' | 'CLIENT_LINK' | 'API';
+  creditModality?: CreditModality | string | null;
 }): Promise<{ id: string; protocol: string }> {
   // Defesa em profundidade: impedir criação de novos financiamentos para clínicas bloqueadas, inativas ou inadimplentes
   const clinicCheck = await sql`
@@ -135,16 +138,17 @@ export async function createApplication(data: {
 
   const now = new Date();
   const safeCreatorId = data.createdByUserId || null;
+  const normalizedModality = normalizeCreditModality(data.creditModality);
   const rows = await sql`
     INSERT INTO applications (
       protocol, clinic_id, patient_id, created_by_user_id,
       categoria, procedimento, valor_tratamento, entrada, valor_financiado,
-      status, internal_decision, lender_decision,
+      credit_modality, status, internal_decision, lender_decision,
       created_at, submitted_at, pre_analysis_started_at
     ) VALUES (
       ${finalProtocol}, ${data.clinicId}, ${data.patientId}, ${safeCreatorId},
       ${data.categoria}, ${data.procedimento}, ${data.valorTratamento}, ${data.entrada}, ${valorFinanciado},
-      'SUBMITTED', 'PENDING', 'NOT_SUBMITTED',
+      ${normalizedModality}, 'SUBMITTED', 'PENDING', 'NOT_SUBMITTED',
       ${now.toISOString()}, ${now.toISOString()}, ${now.toISOString()}
     )
     RETURNING id, protocol
@@ -547,7 +551,7 @@ export async function requestFinancingStage2(
 
   const trimmedNote =
     note?.trim() ||
-    'Etapa 1 liberada! Preencha as informações complementares da Etapa 2 (renda mensal, profissão, vínculo, dados bancários e observações solicitadas) para concluirmos a análise de crédito.';
+    'Etapa 1 liberada! Preencha a ficha cadastral completa, dados profissionais/renda, dados bancários e anexe os documentos solicitados na Etapa 2 para concluirmos a análise de crédito.';
 
   await sql`
     UPDATE applications

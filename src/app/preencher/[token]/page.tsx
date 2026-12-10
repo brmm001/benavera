@@ -8,11 +8,15 @@ import BorrowerFieldsSection from '@/components/financiamentos/BorrowerFieldsSec
 import Stage2DocumentsPanel from '@/components/financiamentos/Stage2DocumentsPanel';
 import type { Stage2DocumentDTO } from '@/lib/stage2-documents';
 import {
+  CREDIT_MODALITY_OPTIONS,
   VINCULO_OCUPACAO_OPTIONS,
   createEmptyBorrowerForm,
+  formatCpfCnpj,
   formatPhoneBR,
+  getCreditModalityInfo,
+  validateStage1BasicPayload,
   validateStage2ComplementaryPayload,
-  validateStage2FinancingPayload,
+  type CreditModality,
   type Stage2FinancingData,
 } from '@/lib/financing-fields';
 import { validateStage2ExtraOnlyPayload } from '@/lib/client-financing-link';
@@ -67,7 +71,15 @@ export default function PreencherFinanciamentoPublicPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [linkData, setLinkData] = useState<any>(null);
 
-  // Etapa 1: ficha completa + tratamento (se não travado) + LGPD
+  // Etapa 1: modalidade + 5 dados básicos + tratamento (se não travado) + LGPD
+  const [creditModality, setCreditModality] = useState<CreditModality | null>(null);
+  const [stage1Cpf, setStage1Cpf] = useState('');
+  const [stage1Nome, setStage1Nome] = useState('');
+  const [stage1DataNasc, setStage1DataNasc] = useState('');
+  const [stage1Celular, setStage1Celular] = useState('');
+  const [stage1Email, setStage1Email] = useState('');
+
+  // Etapa 2: ficha completa (BorrowerFieldsSection) + infos complementares + documentos
   const [borrowerForm, setBorrowerForm] = useState<Stage2FinancingData>(() => createEmptyBorrowerForm());
   const [categoria, setCategoria] = useState('odontologia');
   const [procedimento, setProcedimento] = useState('');
@@ -106,10 +118,25 @@ export default function PreencherFinanciamentoPublicPage() {
         return;
       }
       setLinkData(d);
-      if (d.activeStage === 'STAGE2' && Array.isArray(d.existingDocuments)) {
-        setStage2Docs(d.existingDocuments);
+      if (d.activeStage === 'STAGE2') {
+        if (Array.isArray(d.existingDocuments)) {
+          setStage2Docs(d.existingDocuments);
+        }
+        if (d.borrowerPrefill && typeof d.borrowerPrefill === 'object') {
+          setBorrowerForm(prev => ({
+            ...prev,
+            ...d.borrowerPrefill,
+            referencias:
+              Array.isArray(d.borrowerPrefill.referencias) && d.borrowerPrefill.referencias.length > 0
+                ? d.borrowerPrefill.referencias
+                : prev.referencias,
+          }));
+        }
       }
       if (d.activeStage === 'STAGE1') {
+        if (d.creditModality) {
+          setCreditModality(d.creditModality as CreditModality);
+        }
         setCategoria(d.categoria || 'odontologia');
         setProcedimento(d.procedimento || '');
         if (d.valorTratamento) {
@@ -118,11 +145,8 @@ export default function PreencherFinanciamentoPublicPage() {
         if (d.entrada) {
           setEntradaStr(fmtBrl(d.entrada));
         }
-        setBorrowerForm(prev => ({
-          ...prev,
-          nome: prev.nome || d.clientHintName || '',
-          celular: prev.celular || (d.clientHintPhone ? formatPhoneBR(d.clientHintPhone) : ''),
-        }));
+        setStage1Nome(prev => prev || d.clientHintName || '');
+        setStage1Celular(prev => prev || (d.clientHintPhone ? formatPhoneBR(d.clientHintPhone) : ''));
       }
     } catch {
       setLoadError('Erro de conexão ao carregar o formulário. Tente recarregar a página.');
@@ -139,7 +163,14 @@ export default function PreencherFinanciamentoPublicPage() {
     e.preventDefault();
     setErrors([]);
 
-    const validation = validateStage2FinancingPayload(borrowerForm);
+    const validation = validateStage1BasicPayload({
+      creditModality,
+      cpfCnpj: stage1Cpf,
+      nome: stage1Nome,
+      dataNascimento: stage1DataNasc,
+      celular: stage1Celular,
+      email: stage1Email,
+    });
     const allErrors: string[] = validation.ok ? [] : [...validation.errors];
 
     const valorTratamentoNum = linkData?.treatmentLocked
@@ -174,6 +205,7 @@ export default function PreencherFinanciamentoPublicPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          creditModality: validation.data.creditModality,
           borrower: validation.data,
           categoria,
           procedimento: linkData?.procedimento || procedimento.trim(),
@@ -470,9 +502,108 @@ export default function PreencherFinanciamentoPublicPage() {
               </div>
             )}
 
-            {/* Ficha completa (Dados Pessoais, RG, Benefício, Endereço, Referências) */}
-            <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '16px', padding: '26px', marginBottom: '20px', boxShadow: '0 2px 10px rgba(15,23,42,0.03)' }}>
-              <BorrowerFieldsSection form={borrowerForm} onChange={setBorrowerForm} />
+            {/* Passo 1: Modalidade de crédito */}
+            <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '16px', padding: '24px', marginBottom: '20px', boxShadow: '0 2px 10px rgba(15,23,42,0.03)' }}>
+              <h2 style={{ margin: '0 0 6px', fontSize: '13px', fontWeight: 800, color: '#1c1d4c', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                1. Escolha a modalidade de crédito *
+              </h2>
+              <p style={{ margin: '0 0 14px', fontSize: '13px', color: '#64748b' }}>
+                Selecione qual opção de financiamento melhor se encaixa no seu perfil:
+              </p>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '12px' }}>
+                {CREDIT_MODALITY_OPTIONS.map(opt => {
+                  const selected = creditModality === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setCreditModality(opt.value)}
+                      style={{
+                        textAlign: 'left',
+                        padding: '16px',
+                        borderRadius: '12px',
+                        border: `2px solid ${selected ? opt.badgeColor : '#e2e8f0'}`,
+                        background: selected ? opt.badgeBg : '#fff',
+                        cursor: 'pointer',
+                        fontFamily: 'inherit',
+                      }}
+                    >
+                      <div style={{ fontSize: '24px', marginBottom: '6px' }}>{opt.icon}</div>
+                      <div style={{ fontSize: '14.5px', fontWeight: 800, color: '#1c1d4c', marginBottom: '4px' }}>
+                        {opt.label}
+                      </div>
+                      <div style={{ fontSize: '12.5px', color: '#475569', lineHeight: 1.45 }}>
+                        {opt.description}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Passo 2: 5 campos essenciais de contato (Etapa 1) */}
+            <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '16px', padding: '24px', marginBottom: '20px', boxShadow: '0 2px 10px rgba(15,23,42,0.03)' }}>
+              <h2 style={{ margin: '0 0 14px', fontSize: '13px', fontWeight: 800, color: '#1c1d4c', textTransform: 'uppercase', letterSpacing: '0.06em', borderBottom: '1px solid #e2e8f0', paddingBottom: '8px' }}>
+                2. Seus dados para contato
+              </h2>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
+                <div>
+                  <label style={labelStyle}>CPF *</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    placeholder="000.000.000-00"
+                    value={stage1Cpf}
+                    onChange={e => setStage1Cpf(formatCpfCnpj(e.target.value))}
+                    style={inputStyle}
+                  />
+                </div>
+                <div>
+                  <label style={labelStyle}>Nome completo *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Seu nome completo"
+                    value={stage1Nome}
+                    onChange={e => setStage1Nome(e.target.value)}
+                    style={inputStyle}
+                  />
+                </div>
+                <div>
+                  <label style={labelStyle}>Data de aniversário *</label>
+                  <input
+                    type="date"
+                    required
+                    value={stage1DataNasc}
+                    onChange={e => setStage1DataNasc(e.target.value)}
+                    style={inputStyle}
+                  />
+                </div>
+                <div>
+                  <label style={labelStyle}>Telefone / WhatsApp para contato *</label>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    required
+                    placeholder="(00) 00000-0000"
+                    value={stage1Celular}
+                    onChange={e => setStage1Celular(formatPhoneBR(e.target.value))}
+                    style={inputStyle}
+                  />
+                </div>
+                <div style={{ gridColumn: '1 / -1' }}>
+                  <label style={labelStyle}>E-mail para contato *</label>
+                  <input
+                    type="email"
+                    required
+                    placeholder="seuemail@exemplo.com"
+                    value={stage1Email}
+                    onChange={e => setStage1Email(e.target.value)}
+                    style={inputStyle}
+                  />
+                </div>
+              </div>
             </div>
 
             {/* Consentimento LGPD */}
@@ -516,11 +647,19 @@ export default function PreencherFinanciamentoPublicPage() {
         {!showCompleted && linkData.activeStage === 'STAGE2' && (
           <form onSubmit={handleSubmitStage2}>
             <div style={{ background: 'linear-gradient(135deg, #1c1d4c, #312e81)', color: '#fff', borderRadius: '16px', padding: '24px', marginBottom: '22px' }}>
-              <span style={{ display: 'inline-block', padding: '3px 10px', borderRadius: '20px', fontSize: '11px', fontWeight: 800, background: 'rgba(110,231,183,0.2)', color: '#6ee7b7', marginBottom: '10px' }}>
-                ETAPA 2 DE 2 — INFORMAÇÕES COMPLEMENTARES
-              </span>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' }}>
+                <span style={{ display: 'inline-block', padding: '3px 10px', borderRadius: '20px', fontSize: '11px', fontWeight: 800, background: 'rgba(110,231,183,0.2)', color: '#6ee7b7' }}>
+                  ETAPA 2 DE 2 — FICHA COMPLETA + DOCUMENTOS
+                </span>
+                {getCreditModalityInfo(linkData.creditModality) && (
+                  <span style={{ display: 'inline-block', padding: '3px 10px', borderRadius: '20px', fontSize: '11px', fontWeight: 800, background: 'rgba(255,255,255,0.16)', color: '#e0e7ff' }}>
+                    {getCreditModalityInfo(linkData.creditModality)?.icon}{' '}
+                    {getCreditModalityInfo(linkData.creditModality)?.shortLabel}
+                  </span>
+                )}
+              </div>
               <h1 style={{ margin: '0 0 6px', fontSize: '22px', fontWeight: 800 }}>
-                {linkData.clientFirstName ? `Olá, ${linkData.clientFirstName}! ` : ''}Complete a Etapa 2 do seu financiamento
+                {linkData.clientFirstName ? `Olá, ${linkData.clientFirstName}! ` : ''}Complete sua ficha e envie seus documentos
               </h1>
               <p style={{ margin: 0, fontSize: '14px', color: 'rgba(255,255,255,0.82)', lineHeight: 1.5 }}>
                 Protocolo <strong style={{ fontFamily: 'monospace' }}>{linkData.protocol}</strong> · {linkData.clinicNome}

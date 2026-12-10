@@ -3,6 +3,72 @@
 
 export type Stage2Status = 'NOT_REQUESTED' | 'PENDING' | 'SUBMITTED' | 'APPROVED';
 
+export type CreditModality = 'CLT_CONSIGNADO_FGTS_INSS' | 'CREDITO_PESSOAL_CONTA_LUZ';
+
+export interface CreditModalityOption {
+  value: CreditModality;
+  label: string;
+  shortLabel: string;
+  icon: string;
+  description: string;
+  badgeColor: string;
+  badgeBg: string;
+  badgeBorder: string;
+}
+
+export const CREDIT_MODALITY_OPTIONS: readonly CreditModalityOption[] = [
+  {
+    value: 'CLT_CONSIGNADO_FGTS_INSS',
+    label: 'Crédito CLT / Consignado / FGTS / INSS',
+    shortLabel: 'CLT / Consignado / FGTS / INSS',
+    icon: '💼',
+    description: 'Para trabalhadores CLT, aposentados ou pensionistas INSS, servidores ou antecipação do Saque-Aniversário FGTS.',
+    badgeColor: '#4338ca',
+    badgeBg: '#eef2ff',
+    badgeBorder: '#c7d2fe',
+  },
+  {
+    value: 'CREDITO_PESSOAL_CONTA_LUZ',
+    label: 'Crédito Pessoal na Conta de Luz',
+    shortLabel: 'Crédito Pessoal (Conta de Luz)',
+    icon: '⚡',
+    description: 'Crédito pessoal com pagamento das parcelas diretamente na fatura de energia elétrica.',
+    badgeColor: '#b45309',
+    badgeBg: '#fffbeb',
+    badgeBorder: '#fcd34d',
+  },
+] as const;
+
+const CREDIT_MODALITY_MAP = new Map<string, CreditModalityOption>(
+  CREDIT_MODALITY_OPTIONS.map(o => [o.value, o])
+);
+
+export function normalizeCreditModality(raw: unknown): CreditModality | null {
+  const s = String(raw ?? '').trim().toUpperCase();
+  if (s === 'CLT_CONSIGNADO_FGTS_INSS' || s === 'CREDITO_PESSOAL_CONTA_LUZ') {
+    return s;
+  }
+  return null;
+}
+
+export function getCreditModalityInfo(raw: unknown): CreditModalityOption | null {
+  const norm = normalizeCreditModality(raw);
+  return norm ? CREDIT_MODALITY_MAP.get(norm) || null : null;
+}
+
+export function getCreditModalityLabel(raw: unknown): string {
+  return getCreditModalityInfo(raw)?.label || 'Não informada';
+}
+
+export interface Stage1BasicData {
+  creditModality: CreditModality;
+  cpfCnpj: string;
+  nome: string;
+  dataNascimento: string; // YYYY-MM-DD
+  celular: string;
+  email: string;
+}
+
 export const SEXO_OPTIONS = ['MASCULINO', 'FEMININO'] as const;
 export type SexoOption = (typeof SEXO_OPTIONS)[number];
 
@@ -412,6 +478,61 @@ const ORGAO_SET = new Set<string>(ORGAO_EMISSOR_OPTIONS);
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
+export function validateStage1BasicPayload(
+  raw: unknown
+): { ok: true; data: Stage1BasicData } | { ok: false; errors: string[] } {
+  const input = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const errors: string[] = [];
+  const str = (key: string) => String(input[key] ?? '').trim();
+
+  const creditModality = normalizeCreditModality(input.creditModality ?? input.credit_modality);
+  if (!creditModality) {
+    errors.push('Selecione a modalidade de crédito (CLT/Consignado/FGTS/INSS ou Crédito Pessoal na Conta de Luz).');
+  }
+
+  const cpfCnpjRaw = str('cpfCnpj') || str('cpf');
+  const cpfCnpj = formatCpfCnpj(cpfCnpjRaw);
+  if (!isValidCpfCnpjLength(cpfCnpj)) {
+    errors.push('CPF é obrigatório e deve ter 11 dígitos (ou CNPJ com 14 dígitos).');
+  }
+
+  const nome = str('nome');
+  if (nome.length < 3) {
+    errors.push('Nome completo é obrigatório.');
+  }
+
+  const dataNascimento = normalizeDateInput(input.dataNascimento ?? input.data_nascimento);
+  if (!ISO_DATE_RE.test(dataNascimento)) {
+    errors.push('Data de aniversário (nascimento) é obrigatória.');
+  }
+
+  const celular = formatPhoneBR(str('celular') || str('telefone'));
+  if (onlyDigits(celular).length < 10) {
+    errors.push('Telefone para contato com DDD é obrigatório.');
+  }
+
+  const email = str('email').toLowerCase();
+  if (!EMAIL_RE.test(email)) {
+    errors.push('E-mail para contato válido é obrigatório.');
+  }
+
+  if (errors.length > 0 || !creditModality) {
+    return { ok: false, errors };
+  }
+
+  return {
+    ok: true,
+    data: {
+      creditModality,
+      cpfCnpj,
+      nome,
+      dataNascimento,
+      celular,
+      email,
+    },
+  };
+}
+
 export function validateStage2FinancingPayload(
   raw: unknown
 ): { ok: true; data: Stage2FinancingData } | { ok: false; errors: string[] } {
@@ -652,7 +773,7 @@ export function getStageBadgeInfo(creditStage?: number | null, stage2Status?: st
 
   if (st2 === 'PENDING') {
     return {
-      label: 'Etapa 2 liberada — preencher + infos',
+      label: 'Etapa 2 liberada — preencher ficha e documentos',
       shortLabel: 'Etapa 2 pendente',
       color: '#b45309',
       bg: '#fffbeb',
@@ -678,7 +799,7 @@ export function getStageBadgeInfo(creditStage?: number | null, stage2Status?: st
     };
   }
   return {
-    label: stage >= 2 ? 'Etapa 2' : 'Etapa 1 — Pré-análise inicial',
+    label: stage >= 2 ? 'Etapa 2' : 'Etapa 1 — Cadastro inicial',
     shortLabel: 'Etapa 1',
     color: '#475569',
     bg: '#f1f5f9',

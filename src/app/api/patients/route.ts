@@ -9,6 +9,7 @@ import {
   isValidCpfCnpjLength,
   maskCpfCnpj,
   normalizeDateInput,
+  validateStage1BasicPayload,
   validateStage2FinancingPayload,
 } from '@/lib/financing-fields';
 
@@ -91,7 +92,49 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
 
-    // Fluxo completo do formulário de financiamento (Etapa 1)
+    // Fluxo simplificado da Etapa 1 (Modalidade + CPF, nome, data de nascimento, telefone e e-mail)
+    if (body.stage1Basic) {
+      const validation = validateStage1BasicPayload(body);
+      if (!validation.ok) {
+        return NextResponse.json(
+          { error: validation.errors[0], errors: validation.errors },
+          { status: 400 }
+        );
+      }
+      const d = validation.data;
+
+      const existing = body.patientId
+        ? await sql`SELECT id FROM patients WHERE clinic_id = ${clinicId} AND id = ${String(body.patientId)}::uuid LIMIT 1`
+        : await sql`SELECT id FROM patients WHERE clinic_id = ${clinicId} AND cpf = ${d.cpfCnpj} LIMIT 1`;
+
+      if (existing[0]) {
+        const pid = String(existing[0].id);
+        await sql`
+          UPDATE patients
+          SET
+            cpf = ${d.cpfCnpj},
+            nome = ${d.nome},
+            data_nascimento = ${d.dataNascimento}::date,
+            celular = ${d.celular},
+            email = ${d.email},
+            updated_at = NOW()
+          WHERE id = ${pid}::uuid AND clinic_id = ${clinicId}
+        `;
+        return NextResponse.json({ id: pid, existing: true });
+      }
+
+      const rows = await sql`
+        INSERT INTO patients (
+          clinic_id, nome, cpf, data_nascimento, celular, email
+        ) VALUES (
+          ${clinicId}, ${d.nome}, ${d.cpfCnpj}, ${d.dataNascimento}::date, ${d.celular}, ${d.email}
+        )
+        RETURNING id
+      `;
+      return NextResponse.json({ id: String(rows[0].id), existing: false }, { status: 201 });
+    }
+
+    // Fluxo completo do formulário de financiamento (retrocompatível)
     if (body.fullValidation) {
       const validation = validateStage2FinancingPayload(body);
       if (!validation.ok) {

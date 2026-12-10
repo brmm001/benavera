@@ -11,6 +11,7 @@ import {
   formatCep,
   formatCpfCnpj,
   formatPhoneBR,
+  getCreditModalityInfo,
   normalizeDateInput,
   validateStage2ComplementaryPayload,
   validateStage2FinancingPayload,
@@ -146,6 +147,7 @@ export default function Stage2CreditForm({
   }, [initialDocuments]);
   const stage1AlreadyComplete = validateStage2FinancingPayload(buildInitialForm(initialApp)).ok;
   const [showBorrowerReview, setShowBorrowerReview] = useState<boolean>(mode === 'admin' || !stage1AlreadyComplete);
+  const modalityInfo = getCreditModalityInfo(initialApp?.credit_modality);
   const [submitting, setSubmitting] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -215,25 +217,42 @@ export default function Stage2CreditForm({
       {/* Cabeçalho Etapa 2 */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', marginBottom: '18px', flexWrap: 'wrap' }}>
         <div>
-          <span
-            style={{
-              display: 'inline-block',
-              padding: '4px 10px',
-              borderRadius: '20px',
-              fontSize: '11.5px',
-              fontWeight: 800,
-              background: '#eef2ff',
-              color: '#4338ca',
-              marginBottom: '8px',
-            }}
-          >
-            ETAPA 2 DE 2 — INFORMAÇÕES COMPLEMENTARES (+ INFOS)
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' }}>
+            <span
+              style={{
+                display: 'inline-block',
+                padding: '4px 10px',
+                borderRadius: '20px',
+                fontSize: '11.5px',
+                fontWeight: 800,
+                background: '#eef2ff',
+                color: '#4338ca',
+              }}
+            >
+              ETAPA 2 DE 2 — FICHA COMPLETA + DOCUMENTOS
+            </span>
+            {modalityInfo && (
+              <span
+                style={{
+                  display: 'inline-block',
+                  padding: '4px 10px',
+                  borderRadius: '20px',
+                  fontSize: '11.5px',
+                  fontWeight: 800,
+                  background: modalityInfo.badgeBg,
+                  color: modalityInfo.badgeColor,
+                  border: `1px solid ${modalityInfo.badgeBorder}`,
+                }}
+              >
+                {modalityInfo.icon} {modalityInfo.shortLabel}
+              </span>
+            )}
+          </div>
           <h2 style={{ margin: 0, fontSize: '19px', fontWeight: 800, color: '#1c1d4c' }}>
-            {mode === 'admin' ? 'Editar ficha completa e Etapa 2' : 'Preencha as informações adicionais solicitadas'}
+            {mode === 'admin' ? 'Editar ficha completa, Etapa 2 e documentos' : 'Complete todos os dados e anexe os documentos'}
           </h2>
           <p style={{ margin: '4px 0 0', fontSize: '13px', color: '#64748b' }}>
-            Informe os dados profissionais, renda mensal, dados bancários (se aplicável) e observações solicitadas pela Benavera.
+            Preencha a ficha cadastral completa (RG, endereço, referências), dados profissionais/renda, dados bancários e envie os documentos solicitados.
           </p>
         </div>
         {onCancel && (
@@ -312,6 +331,45 @@ export default function Stage2CreditForm({
           ✓ {successMsg}
         </div>
       )}
+
+      {/* ── FICHA CADASTRAL COMPLETA (DADOS PESSOAIS, RG, BENEFÍCIO, ENDEREÇO E REFERÊNCIAS) ── */}
+      <div style={{ marginBottom: '24px', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px', background: '#f8fafc' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <div>
+            <p style={{ margin: 0, fontSize: '13px', fontWeight: 800, color: '#1c1d4c' }}>
+              1. Ficha Cadastral Completa (Dados Pessoais, RG, Benefício, Endereço e Referências)
+            </p>
+            <p style={{ margin: '2px 0 0', fontSize: '12px', color: stage1AlreadyComplete ? '#059669' : '#4338ca', fontWeight: 600 }}>
+              {stage1AlreadyComplete
+                ? '✓ Todos os campos cadastrais já estão preenchidos (clique se quiser revisar ou corrigir).'
+                : 'Os dados básicos da Etapa 1 já foram pré-preenchidos — complete os demais campos abaixo.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowBorrowerReview(v => !v)}
+            style={{
+              padding: '7px 12px',
+              background: '#fff',
+              color: '#4338ca',
+              border: '1px solid #c7d2fe',
+              borderRadius: '8px',
+              fontSize: '12px',
+              fontWeight: 700,
+              cursor: 'pointer',
+              fontFamily: 'inherit',
+            }}
+          >
+            {showBorrowerReview ? 'Recolher ficha' : 'Expandir ficha'}
+          </button>
+        </div>
+
+        {showBorrowerReview && (
+          <div style={{ marginTop: '18px', background: '#fff', borderRadius: '10px', padding: '18px', border: '1px solid #e2e8f0' }}>
+            <BorrowerFieldsSection form={form} onChange={setForm} />
+          </div>
+        )}
+      </div>
 
       {/* ── DADOS PROFISSIONAIS E RENDA (+ INFOS ETAPA 2) ── */}
       <div style={{ marginBottom: '24px' }}>
@@ -469,45 +527,6 @@ export default function Stage2CreditForm({
         canDeleteAll
         embedded
       />
-
-      {/* ── REVISÃO / COMPLEMENTO DA FICHA CADASTRAL (ETAPA 1) ── */}
-      <div style={{ marginBottom: '24px', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px', background: '#f8fafc' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          <div>
-            <p style={{ margin: 0, fontSize: '13px', fontWeight: 800, color: '#1c1d4c' }}>
-              Ficha Cadastral (Dados Pessoais, RG, Benefício, Endereço e Referências)
-            </p>
-            <p style={{ margin: '2px 0 0', fontSize: '12px', color: stage1AlreadyComplete ? '#059669' : '#b45309', fontWeight: 600 }}>
-              {stage1AlreadyComplete
-                ? '✓ Todos os campos obrigatórios da Etapa 1 já estão preenchidos (clique para revisar ou corrigir).'
-                : '⚠ Complete os campos obrigatórios pendentes da ficha cadastral abaixo.'}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setShowBorrowerReview(v => !v)}
-            style={{
-              padding: '7px 12px',
-              background: '#fff',
-              color: '#4338ca',
-              border: '1px solid #c7d2fe',
-              borderRadius: '8px',
-              fontSize: '12px',
-              fontWeight: 700,
-              cursor: 'pointer',
-              fontFamily: 'inherit',
-            }}
-          >
-            {showBorrowerReview ? 'Ocultar ficha cadastral' : 'Revisar / editar ficha'}
-          </button>
-        </div>
-
-        {showBorrowerReview && (
-          <div style={{ marginTop: '18px', background: '#fff', borderRadius: '10px', padding: '18px', border: '1px solid #e2e8f0' }}>
-            <BorrowerFieldsSection form={form} onChange={setForm} />
-          </div>
-        )}
-      </div>
 
       {/* Aviso de SMS na última etapa */}
       <div

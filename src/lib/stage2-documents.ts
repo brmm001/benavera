@@ -27,6 +27,11 @@ export const STAGE2_DOCUMENT_TYPES: readonly Stage2DocumentTypeOption[] = [
     hint: 'Conta de água, luz, internet ou fatura recente (até 90 dias)',
   },
   {
+    value: 'CONTA_LUZ',
+    label: 'Fatura / Conta de Luz (Energia)',
+    hint: 'Conta de energia elétrica recente (obrigatória para Crédito Pessoal na Conta de Luz)',
+  },
+  {
     value: 'COMPROVANTE_RENDA',
     label: 'Comprovante de Renda / Holerite',
     hint: 'Holerite, contracheque, extrato INSS ou declaração de IR',
