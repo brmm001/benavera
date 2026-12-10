@@ -15,6 +15,7 @@ import {
   validateStage2ExtraOnlyPayload,
 } from '@/lib/client-financing-link';
 import {
+  FINANCING_CONSENT_VERSION,
   formatCpfCnpj,
   formatPhoneBR,
   normalizeCreditModality,
@@ -284,7 +285,13 @@ export async function POST(
     if (!hasSubmittedApp && String(row.mode) === 'STAGE1') {
       if (!body.consentAccepted) {
         return NextResponse.json(
-          { error: 'É necessário aceitar a autorização de análise e política de privacidade (LGPD).' },
+          { error: 'É necessário autorizar a consulta dos seus dados cadastrais e de crédito (LGPD).' },
+          { status: 400 }
+        );
+      }
+      if (!body.contactIfCreditAuthorized) {
+        return NextResponse.json(
+          { error: 'É necessário autorizar a Benavera a entrar em contato caso você tenha crédito disponível.' },
           { status: 400 }
         );
       }
@@ -417,6 +424,15 @@ export async function POST(
 
     // ── SUBMISSÃO DA ETAPA 2 (+ INFOS) PELO PRÓPRIO CLIENTE ────────────────
     if (stage2Pending && row.application_id) {
+      if (body.consentAccepted === false || body.contactIfCreditAuthorized === false) {
+        return NextResponse.json(
+          {
+            error:
+              'É necessário confirmar a autorização para consulta dos seus dados e para a Benavera entrar em contato caso haja crédito disponível.',
+          },
+          { status: 400 }
+        );
+      }
       const applicationId = String(row.application_id);
       const needsBorrowerFicha = !patientHasCompleteStage1(row);
 
@@ -564,8 +580,22 @@ export async function POST(
         oldStatus,
         newStatus: 'INTERNAL_REVIEW',
         ip,
-        metadata: { submittedByClientLink: true, linkId: String(row.id) },
+        metadata: {
+          submittedByClientLink: true,
+          linkId: String(row.id),
+          consentVersion: FINANCING_CONSENT_VERSION,
+          dataQueryAuthorized: true,
+          benaveraContactIfCreditAuthorized: true,
+        },
       });
+
+      // Registrar consentimento v2.0 caso a etapa 2 tenha sido confirmada pelo cliente
+      if (row.app_patient_id) {
+        await sql`
+          INSERT INTO consent_records (application_id, patient_id, user_id, consent_version, ip_address)
+          VALUES (${applicationId}::uuid, ${String(row.app_patient_id)}::uuid, NULL, ${FINANCING_CONSENT_VERSION}, ${ip})
+        `.catch(() => {});
+      }
 
       // Notificar clínica e equipe Benavera
       try {

@@ -7,7 +7,7 @@ import KonsigaOperationalPanel from '@/components/partners/KonsigaOperationalPan
 import Stage2CreditForm from '@/components/financiamentos/Stage2CreditForm';
 import Stage2DocumentsPanel from '@/components/financiamentos/Stage2DocumentsPanel';
 import Stage2SummaryCard from '@/components/financiamentos/Stage2SummaryCard';
-import { getCreditModalityInfo, getStageBadgeInfo } from '@/lib/financing-fields';
+import { getConsentVersionSummary, getCreditModalityInfo, getStageBadgeInfo } from '@/lib/financing-fields';
 import type { Stage2DocumentDTO } from '@/lib/stage2-documents';
 
 const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string }> = {
@@ -355,7 +355,7 @@ export default function AdminSolicitacaoDetailPage() {
                 ['Contato clínica', [app.clinic_whatsapp || app.clinic_telefone, app.clinic_email].filter(Boolean).join(' · ') || '—'],
                 ['Localidade clínica', [app.clinic_cidade, app.clinic_estado].filter(Boolean).join(' / ') || '—'],
                 ['Digitado por', [app.creator_name, app.creator_email].filter(Boolean).join(' · ') || '—'],
-                ['Consentimento LGPD', data.consent ? `${data.consent.consent_version} · ${formatDateTime(data.consent.accepted_at || data.consent.created_at)}` : 'Registrado'],
+                ['Consentimento LGPD', data.consent ? `${getConsentVersionSummary(data.consent.consent_version)} · ${formatDateTime(data.consent.accepted_at || data.consent.created_at)}` : 'Registrado'],
               ].map(([l, v]) => (
                 <div key={l}>
                   <p style={{ margin: '0 0 2px', fontSize: '11px', color: '#94a3b8', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.4px' }}>{l}</p>

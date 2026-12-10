@@ -151,6 +151,8 @@ export default function Stage2CreditForm({
   const [submitting, setSubmitting] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [clinicDataAuthConfirmed, setClinicDataAuthConfirmed] = useState(false);
+  const [clinicContactAuthConfirmed, setClinicContactAuthConfirmed] = useState(false);
 
   function setField<K extends keyof Stage2FinancingData>(key: K, value: Stage2FinancingData[K]) {
     setForm(prev => ({ ...prev, [key]: value }));
@@ -169,8 +171,17 @@ export default function Stage2CreditForm({
     const validation = validateStage2ComplementaryPayload(payload, {
       requireExtraInfo: mode === 'clinic',
     });
-    if (!validation.ok) {
-      setErrors(validation.errors);
+    const extraConsentErrors: string[] = [];
+    if (mode === 'clinic') {
+      if (!clinicDataAuthConfirmed) {
+        extraConsentErrors.push('Confirme a autorização do paciente para consulta de dados cadastrais e de crédito (LGPD).');
+      }
+      if (!clinicContactAuthConfirmed) {
+        extraConsentErrors.push('Confirme a autorização do paciente para a Benavera entrar em contato caso haja crédito disponível.');
+      }
+    }
+    if (!validation.ok || extraConsentErrors.length > 0) {
+      setErrors([...(validation.ok ? [] : validation.errors), ...extraConsentErrors]);
       if (!validateStage2FinancingPayload(payload).ok) {
         setShowBorrowerReview(true);
       }
@@ -527,6 +538,52 @@ export default function Stage2CreditForm({
         canDeleteAll
         embedded
       />
+
+      {/* Autorizações obrigatórias do paciente (modo clínica) */}
+      {mode === 'clinic' && (
+        <div
+          style={{
+            background: '#fffbeb',
+            border: '1.5px solid #fde68a',
+            borderRadius: '10px',
+            padding: '14px 16px',
+            marginBottom: '14px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '10px',
+          }}
+        >
+          <p style={{ margin: 0, fontSize: '12px', fontWeight: 800, color: '#92400e', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            🔒 Autorizações obrigatórias do paciente (LGPD)
+          </p>
+          <label style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={clinicDataAuthConfirmed}
+              onChange={e => setClinicDataAuthConfirmed(e.target.checked)}
+              style={{ width: 17, height: 17, marginTop: '2px', cursor: 'pointer', flexShrink: 0 }}
+            />
+            <span style={{ fontSize: '13px', color: '#78350f', lineHeight: 1.5 }}>
+              <strong>Autorização para consulta de dados:</strong> confirmo que o paciente autorizou o envio e a{' '}
+              <strong>consulta de seus dados cadastrais, financeiros e documentos</strong> pela <strong>Benavera</strong> e
+              instituições financeiras parceiras, nos termos da LGPD.
+            </span>
+          </label>
+          <label style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={clinicContactAuthConfirmed}
+              onChange={e => setClinicContactAuthConfirmed(e.target.checked)}
+              style={{ width: 17, height: 17, marginTop: '2px', cursor: 'pointer', flexShrink: 0 }}
+            />
+            <span style={{ fontSize: '13px', color: '#78350f', lineHeight: 1.5 }}>
+              <strong>Autorização de contato se houver crédito:</strong> confirmo que o paciente{' '}
+              <strong>autorizou a Benavera a entrar em contato</strong> (por WhatsApp, telefone, SMS ou e-mail){' '}
+              <strong>caso possua crédito disponível ou pré-aprovado</strong>, para apresentar as condições e auxiliar na contratação.
+            </span>
+          </label>
+        </div>
+      )}
 
       {/* Aviso de SMS na última etapa */}
       <div

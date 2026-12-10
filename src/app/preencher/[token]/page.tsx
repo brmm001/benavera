@@ -86,6 +86,9 @@ export default function PreencherFinanciamentoPublicPage() {
   const [valorTratamentoStr, setValorTratamentoStr] = useState('');
   const [entradaStr, setEntradaStr] = useState('');
   const [consentAccepted, setConsentAccepted] = useState(false);
+  const [contactIfCreditAuthorized, setContactIfCreditAuthorized] = useState(false);
+  const [stage2ConsentAccepted, setStage2ConsentAccepted] = useState(false);
+  const [stage2ContactAuthorized, setStage2ContactAuthorized] = useState(false);
 
   // Etapa 2: + infos complementares
   const [profissao, setProfissao] = useState('');
@@ -190,7 +193,10 @@ export default function PreencherFinanciamentoPublicPage() {
       }
     }
     if (!consentAccepted) {
-      allErrors.push('Aceite a autorização de análise de crédito e privacidade (LGPD) para enviar.');
+      allErrors.push('Aceite a autorização para consulta dos seus dados cadastrais e de crédito (LGPD).');
+    }
+    if (!contactIfCreditAuthorized) {
+      allErrors.push('Aceite a autorização para a Benavera entrar em contato caso você tenha crédito disponível.');
     }
 
     if (allErrors.length > 0 || !validation.ok) {
@@ -212,6 +218,7 @@ export default function PreencherFinanciamentoPublicPage() {
           valorTratamento: valorTratamentoNum,
           entrada: entradaNum,
           consentAccepted: true,
+          contactIfCreditAuthorized: true,
         }),
       });
       const d = await res.json().catch(() => ({}));
@@ -247,23 +254,31 @@ export default function PreencherFinanciamentoPublicPage() {
       observacoesComplementares,
     };
 
+    const stage2Errors: string[] = [];
     if (linkData?.needsBorrowerFicha) {
       const fullCheck = validateStage2ComplementaryPayload(
         { ...borrowerForm, ...extrasPayload },
         { requireExtraInfo: true }
       );
       if (!fullCheck.ok) {
-        setErrors(fullCheck.errors);
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-        return;
+        stage2Errors.push(...fullCheck.errors);
       }
     } else {
       const extraCheck = validateStage2ExtraOnlyPayload(extrasPayload);
       if (!extraCheck.ok) {
-        setErrors(extraCheck.errors);
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-        return;
+        stage2Errors.push(...extraCheck.errors);
       }
+    }
+    if (!stage2ConsentAccepted) {
+      stage2Errors.push('Aceite a autorização para consulta dos seus dados cadastrais e de crédito (LGPD).');
+    }
+    if (!stage2ContactAuthorized) {
+      stage2Errors.push('Aceite a autorização para a Benavera entrar em contato caso você tenha crédito disponível.');
+    }
+    if (stage2Errors.length > 0) {
+      setErrors(stage2Errors);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
     }
 
     setSubmitting(true);
@@ -274,6 +289,8 @@ export default function PreencherFinanciamentoPublicPage() {
         body: JSON.stringify({
           extras: extrasPayload,
           ...(linkData?.needsBorrowerFicha ? { borrower: borrowerForm } : {}),
+          consentAccepted: true,
+          contactIfCreditAuthorized: true,
         }),
       });
       const d = await res.json().catch(() => ({}));
@@ -606,18 +623,52 @@ export default function PreencherFinanciamentoPublicPage() {
               </div>
             </div>
 
-            {/* Consentimento LGPD */}
-            <div style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '12px', padding: '16px', marginBottom: '22px', display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
-              <input
-                type="checkbox"
-                id="client-lgpd-consent"
-                checked={consentAccepted}
-                onChange={e => setConsentAccepted(e.target.checked)}
-                style={{ width: 18, height: 18, marginTop: '2px', cursor: 'pointer', flexShrink: 0 }}
-              />
-              <label htmlFor="client-lgpd-consent" style={{ fontSize: '13px', color: '#78350f', cursor: 'pointer', lineHeight: 1.5 }}>
-                Confirmo que os dados informados são verdadeiros e autorizo a <strong>{linkData.clinicNome}</strong> e a{' '}
-                <strong>Benavera</strong> (junto às instituições financeiras parceiras) a realizarem a análise de crédito, nos termos da LGPD.
+            {/* Autorizações obrigatórias (consulta de dados + contato Benavera se crédito) */}
+            <div
+              style={{
+                background: '#fffbeb',
+                border: '1.5px solid #fde68a',
+                borderRadius: '12px',
+                padding: '16px 18px',
+                marginBottom: '22px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px',
+              }}
+            >
+              <p style={{ margin: 0, fontSize: '12px', fontWeight: 800, color: '#92400e', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                🔒 Autorizações obrigatórias (LGPD)
+              </p>
+
+              <label htmlFor="client-lgpd-consent" style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  id="client-lgpd-consent"
+                  checked={consentAccepted}
+                  onChange={e => setConsentAccepted(e.target.checked)}
+                  style={{ width: 18, height: 18, marginTop: '2px', cursor: 'pointer', flexShrink: 0 }}
+                />
+                <span style={{ fontSize: '13px', color: '#78350f', lineHeight: 1.5 }}>
+                  <strong>Autorização para consulta dos meus dados:</strong> confirmo que os dados informados são verdadeiros e{' '}
+                  <strong>autorizo a consulta dos meus dados cadastrais e de crédito</strong> pela{' '}
+                  <strong>{linkData.clinicNome}</strong>, pela <strong>Benavera</strong> e pelas instituições financeiras
+                  parceiras para análise de financiamento, nos termos da LGPD.
+                </span>
+              </label>
+
+              <label htmlFor="client-contact-credit-consent" style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  id="client-contact-credit-consent"
+                  checked={contactIfCreditAuthorized}
+                  onChange={e => setContactIfCreditAuthorized(e.target.checked)}
+                  style={{ width: 18, height: 18, marginTop: '2px', cursor: 'pointer', flexShrink: 0 }}
+                />
+                <span style={{ fontSize: '13px', color: '#78350f', lineHeight: 1.5 }}>
+                  <strong>Autorização de contato se houver crédito:</strong>{' '}
+                  <strong>autorizo a Benavera a entrar em contato comigo</strong> (por WhatsApp, telefone, SMS ou e-mail){' '}
+                  <strong>caso eu possua crédito disponível ou pré-aprovado</strong>, para apresentar as condições e auxiliar na conclusão do financiamento.
+                </span>
               </label>
             </div>
 
@@ -777,6 +828,54 @@ export default function PreencherFinanciamentoPublicPage() {
               canUpload
               embedded
             />
+
+            {/* Autorizações obrigatórias da Etapa 2 (consulta de dados + contato Benavera se crédito) */}
+            <div
+              style={{
+                background: '#fffbeb',
+                border: '1.5px solid #fde68a',
+                borderRadius: '12px',
+                padding: '16px 18px',
+                marginBottom: '16px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px',
+              }}
+            >
+              <p style={{ margin: 0, fontSize: '12px', fontWeight: 800, color: '#92400e', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                🔒 Autorizações obrigatórias (LGPD)
+              </p>
+
+              <label htmlFor="client-stage2-data-consent" style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  id="client-stage2-data-consent"
+                  checked={stage2ConsentAccepted}
+                  onChange={e => setStage2ConsentAccepted(e.target.checked)}
+                  style={{ width: 18, height: 18, marginTop: '2px', cursor: 'pointer', flexShrink: 0 }}
+                />
+                <span style={{ fontSize: '13px', color: '#78350f', lineHeight: 1.5 }}>
+                  <strong>Autorização para consulta dos meus dados:</strong> confirmo que os dados e documentos enviados são verdadeiros e{' '}
+                  <strong>autorizo a consulta dos meus dados cadastrais e de crédito</strong> pela{' '}
+                  <strong>{linkData.clinicNome}</strong>, pela <strong>Benavera</strong> e pelas instituições financeiras parceiras, nos termos da LGPD.
+                </span>
+              </label>
+
+              <label htmlFor="client-stage2-contact-consent" style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  id="client-stage2-contact-consent"
+                  checked={stage2ContactAuthorized}
+                  onChange={e => setStage2ContactAuthorized(e.target.checked)}
+                  style={{ width: 18, height: 18, marginTop: '2px', cursor: 'pointer', flexShrink: 0 }}
+                />
+                <span style={{ fontSize: '13px', color: '#78350f', lineHeight: 1.5 }}>
+                  <strong>Autorização de contato se houver crédito:</strong>{' '}
+                  <strong>autorizo a Benavera a entrar em contato comigo</strong> (por WhatsApp, telefone, SMS ou e-mail){' '}
+                  <strong>caso eu possua crédito disponível ou pré-aprovado</strong>, para apresentar as condições e auxiliar na contratação do financiamento.
+                </span>
+              </label>
+            </div>
 
             <div
               style={{

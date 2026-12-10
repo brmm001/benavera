@@ -100,6 +100,7 @@ export default function NovoFinanciamentoPage() {
   const [valorTratamento, setValorTratamento] = useState('');
   const [entrada, setEntrada] = useState('');
   const [consentAccepted, setConsentAccepted] = useState(false);
+  const [contactIfCreditAuthorized, setContactIfCreditAuthorized] = useState(false);
 
   // Processamento e resultado
   const [processingSteps, setProcessingSteps] = useState<boolean[]>([false, false, false, false]);
@@ -190,7 +191,7 @@ export default function NovoFinanciamentoPage() {
   }
 
   async function handleSubmit() {
-    if (!consentAccepted) return;
+    if (!consentAccepted || !contactIfCreditAuthorized) return;
     const validation = validateStage1BasicPayload({
       creditModality,
       cpfCnpj,
@@ -247,6 +248,7 @@ export default function NovoFinanciamentoPage() {
           valorTratamento: valorTratamentoNum,
           entrada: entradaNum,
           consentAccepted: true,
+          contactIfCreditAuthorized: true,
         }),
       });
 
@@ -263,7 +265,7 @@ export default function NovoFinanciamentoPage() {
     }
   }
 
-  const canSubmit = valorTratamentoNum > 0 && valorFinanciado > 0 && consentAccepted;
+  const canSubmit = valorTratamentoNum > 0 && valorFinanciado > 0 && consentAccepted && contactIfCreditAuthorized;
 
   return (
     <div style={{ minHeight: '100vh', background: '#f8fafc' }}>
@@ -848,23 +850,55 @@ export default function NovoFinanciamentoPage() {
                 </div>
               )}
 
-              {/* Consentimento */}
-              <div style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '10px', padding: '16px', display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
-                <input
-                  type="checkbox"
-                  id="consent"
-                  checked={consentAccepted}
-                  onChange={e => setConsentAccepted(e.target.checked)}
-                  style={{ marginTop: '2px', cursor: 'pointer', width: '16px', height: '16px', flexShrink: 0 }}
-                />
-                <label htmlFor="consent" style={{ fontSize: '13px', color: '#78350f', cursor: 'pointer', lineHeight: '1.5' }}>
-                  Confirmo que o paciente autorizou o envio de seus dados para análise das opções de financiamento
-                  e teve acesso às informações de privacidade.
-                  <br />
-                  <em style={{ color: '#94a3b8', fontSize: '12px' }}>
-                    Análise sujeita às políticas de crédito da instituição financeira.
-                  </em>
+              {/* Autorizações do paciente (LGPD + contato Benavera se houver crédito) */}
+              <div
+                style={{
+                  background: '#fffbeb',
+                  border: '1.5px solid #fde68a',
+                  borderRadius: '12px',
+                  padding: '16px 18px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '12px',
+                }}
+              >
+                <p style={{ margin: 0, fontSize: '12.5px', fontWeight: 800, color: '#92400e', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  🔒 Autorizações obrigatórias do paciente (LGPD)
+                </p>
+
+                <label htmlFor="consent-data-query" style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    id="consent-data-query"
+                    checked={consentAccepted}
+                    onChange={e => setConsentAccepted(e.target.checked)}
+                    style={{ marginTop: '2px', cursor: 'pointer', width: '17px', height: '17px', flexShrink: 0 }}
+                  />
+                  <span style={{ fontSize: '13px', color: '#78350f', lineHeight: '1.5' }}>
+                    <strong>Autorização para consulta de dados:</strong> confirmo que o paciente autorizou o envio e a{' '}
+                    <strong>consulta de seus dados cadastrais e de crédito</strong> pela <strong>Benavera</strong> e
+                    instituições financeiras parceiras para análise das opções de financiamento, conforme a Política de Privacidade (LGPD).
+                  </span>
                 </label>
+
+                <label htmlFor="consent-contact-credit" style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    id="consent-contact-credit"
+                    checked={contactIfCreditAuthorized}
+                    onChange={e => setContactIfCreditAuthorized(e.target.checked)}
+                    style={{ marginTop: '2px', cursor: 'pointer', width: '17px', height: '17px', flexShrink: 0 }}
+                  />
+                  <span style={{ fontSize: '13px', color: '#78350f', lineHeight: '1.5' }}>
+                    <strong>Autorização de contato se houver crédito:</strong> confirmo que o paciente{' '}
+                    <strong>autorizou a Benavera a entrar em contato</strong> (por WhatsApp, telefone, SMS ou e-mail){' '}
+                    <strong>caso possua crédito disponível ou pré-aprovado</strong>, para apresentar as condições e auxiliar na contratação.
+                  </span>
+                </label>
+
+                <em style={{ color: '#94a3b8', fontSize: '12px' }}>
+                  Análise sujeita às políticas de crédito da instituição financeira.
+                </em>
               </div>
             </div>
 
@@ -1018,6 +1052,7 @@ export default function NovoFinanciamentoPage() {
                       setValorTratamento('');
                       setEntrada('');
                       setConsentAccepted(false);
+                      setContactIfCreditAuthorized(false);
                       setProcessingSteps([false, false, false, false]);
                       setResultApplicationId('');
                       setResultProtocol('');

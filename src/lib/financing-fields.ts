@@ -806,3 +806,14 @@ export function getStageBadgeInfo(creditStage?: number | null, stage2Status?: st
     border: '#cbd5e1',
   };
 }
+
+// ── Termos e versão de autorização do paciente (LGPD + contato se crédito) ───
+export const FINANCING_CONSENT_VERSION = 'v2.0';
+
+export function getConsentVersionSummary(version?: string | null): string {
+  const v = String(version || '').trim();
+  if (!v) return 'Registrado';
+  if (v === 'v2.0') return 'v2.0 — Consulta de dados + contato Benavera se houver crédito';
+  if (v === 'v1.0') return 'v1.0 — Análise de crédito (LGPD)';
+  return v;
+}

@@ -6,6 +6,7 @@ import type { ApplicationStatus, InternalDecision } from './benavera-db';
 import { isBenaveraStaff, type SessionPayload } from './auth';
 import { notifyApplicationStatusEmails, notifyNewFinancingAdminAlerts } from './email-reports';
 import {
+  FINANCING_CONSENT_VERSION,
   normalizeCreditModality,
   validateStage2ComplementaryPayload,
   type CreditModality,
@@ -156,10 +157,10 @@ export async function createApplication(data: {
 
   const app = rows[0];
 
-  // Registrar consentimento
+  // Registrar consentimento (consulta de dados + contato Benavera se crédito disponível)
   await sql`
     INSERT INTO consent_records (application_id, patient_id, user_id, consent_version, ip_address)
-    VALUES (${app.id}, ${data.patientId}, ${safeCreatorId}, 'v1.0', ${data.consentIp || null})
+    VALUES (${app.id}, ${data.patientId}, ${safeCreatorId}, ${FINANCING_CONSENT_VERSION}, ${data.consentIp || null})
   `;
 
   // Registrar evento
@@ -174,6 +175,11 @@ export async function createApplication(data: {
     applicationId: String(app.id),
     actorType: 'SYSTEM',
     event: 'CONSENT_ACCEPTED',
+    metadata: {
+      consentVersion: FINANCING_CONSENT_VERSION,
+      dataQueryAuthorized: true,
+      benaveraContactIfCreditAuthorized: true,
+    },
   });
 
   // Iniciar pré-análise automaticamente (sandbox/simulado)

@@ -127,11 +127,29 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json();
-    const { patientId, categoria, procedimento, valorTratamento, entrada, consentAccepted, creditModality } = body;
+    const {
+      patientId,
+      categoria,
+      procedimento,
+      valorTratamento,
+      entrada,
+      consentAccepted,
+      contactIfCreditAuthorized,
+      creditModality,
+    } = body;
     const normalizedModality = normalizeCreditModality(creditModality);
 
     if (!consentAccepted) {
-      return NextResponse.json({ error: 'Consentimento obrigatório.' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'É obrigatório confirmar a autorização para consulta dos dados do paciente (LGPD).' },
+        { status: 400 }
+      );
+    }
+    if (!contactIfCreditAuthorized) {
+      return NextResponse.json(
+        { error: 'É obrigatório confirmar a autorização para a Benavera entrar em contato caso o paciente tenha crédito disponível.' },
+        { status: 400 }
+      );
     }
     if (!patientId || !valorTratamento || valorTratamento <= 0) {
       return NextResponse.json({ error: 'Dados obrigatórios ausentes.' }, { status: 400 });

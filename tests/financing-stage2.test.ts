@@ -7,6 +7,7 @@ import {
   ALFABETIZADO_OPTIONS,
   CREDIT_MODALITY_OPTIONS,
   ESTADO_CIVIL_OPTIONS,
+  FINANCING_CONSENT_VERSION,
   NACIONALIDADE_OPTIONS,
   ORGAO_EMISSOR_OPTIONS,
   SEXO_OPTIONS,
@@ -17,6 +18,7 @@ import {
   formatCep,
   formatCpfCnpj,
   formatPhoneBR,
+  getConsentVersionSummary,
   getCreditModalityInfo,
   getCreditModalityLabel,
   getStageBadgeInfo,
@@ -352,5 +354,12 @@ describe('Etapa 1 Simplificada — Modalidade de Crédito e 5 Dados Básicos', (
       assert.equal(okLuz.data.creditModality, 'CREDITO_PESSOAL_CONTA_LUZ');
       assert.equal(okLuz.data.cpfCnpj, '987.654.321-00');
     }
+  });
+
+  it('expõe versão v2.0 de consentimento com consulta de dados e contato Benavera se crédito', () => {
+    assert.equal(FINANCING_CONSENT_VERSION, 'v2.0');
+    assert.ok(getConsentVersionSummary('v2.0').includes('Consulta de dados'));
+    assert.ok(getConsentVersionSummary('v2.0').includes('Benavera'));
+    assert.ok(getConsentVersionSummary('v1.0').includes('LGPD'));
   });
 });
