@@ -16,6 +16,7 @@ import {
 } from '@/lib/client-financing-link';
 import {
   FINANCING_CONSENT_VERSION,
+  formatCep,
   formatCpfCnpj,
   formatPhoneBR,
   normalizeCreditModality,
@@ -224,6 +225,13 @@ export async function GET(
                 dataNascimento: normalizeDateInput(row.patient_nasc),
                 celular: row.patient_celular ? formatPhoneBR(String(row.patient_celular)) : '',
                 email: row.patient_email ? String(row.patient_email) : '',
+                cep: row.patient_cep ? formatCep(String(row.patient_cep)) : '',
+                logradouro: row.patient_logradouro ? String(row.patient_logradouro) : '',
+                numero: row.patient_numero ? String(row.patient_numero) : '',
+                bairro: row.patient_bairro ? String(row.patient_bairro) : '',
+                complemento: row.patient_complemento ? String(row.patient_complemento) : '',
+                cidade: row.patient_cidade ? String(row.patient_cidade) : '',
+                estado: row.patient_estado ? String(row.patient_estado) : '',
               }
             : null,
           existingDocuments,
@@ -324,7 +332,7 @@ export async function POST(
         );
       }
 
-      // Upsert do paciente na clínica com os 5 dados iniciais da Etapa 1 (preservando dados já cadastrados)
+      // Upsert do paciente na clínica com dados iniciais + endereço da Etapa 1 (preservando dados extras já cadastrados)
       const existingPatient = await sql`
         SELECT id FROM patients WHERE clinic_id = ${clinicId}::uuid AND cpf = ${d.cpfCnpj} LIMIT 1
       `;
@@ -339,15 +347,24 @@ export async function POST(
             data_nascimento = ${d.dataNascimento}::date,
             celular = ${d.celular},
             email = ${d.email},
+            cep = ${d.cep},
+            logradouro = ${d.logradouro},
+            numero = ${d.numero},
+            bairro = ${d.bairro},
+            complemento = ${d.complemento || null},
+            cidade = ${d.cidade},
+            estado = ${d.estado},
             updated_at = NOW()
           WHERE id = ${patientId}::uuid AND clinic_id = ${clinicId}::uuid
         `;
       } else {
         const insertedPatient = await sql`
           INSERT INTO patients (
-            clinic_id, nome, cpf, data_nascimento, celular, email
+            clinic_id, nome, cpf, data_nascimento, celular, email,
+            cep, logradouro, numero, bairro, complemento, cidade, estado
           ) VALUES (
-            ${clinicId}::uuid, ${d.nome}, ${d.cpfCnpj}, ${d.dataNascimento}::date, ${d.celular}, ${d.email}
+            ${clinicId}::uuid, ${d.nome}, ${d.cpfCnpj}, ${d.dataNascimento}::date, ${d.celular}, ${d.email},
+            ${d.cep}, ${d.logradouro}, ${d.numero}, ${d.bairro}, ${d.complemento || null}, ${d.cidade}, ${d.estado}
           )
           RETURNING id
         `;

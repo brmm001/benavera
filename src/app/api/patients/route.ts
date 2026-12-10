@@ -92,7 +92,7 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
 
-    // Fluxo simplificado da Etapa 1 (Modalidade + CPF, nome, data de nascimento, telefone e e-mail)
+    // Fluxo da Etapa 1 (Modalidade + dados iniciais de contato + endereço residencial)
     if (body.stage1Basic) {
       const validation = validateStage1BasicPayload(body);
       if (!validation.ok) {
@@ -117,6 +117,13 @@ export async function POST(request: NextRequest) {
             data_nascimento = ${d.dataNascimento}::date,
             celular = ${d.celular},
             email = ${d.email},
+            cep = ${d.cep},
+            logradouro = ${d.logradouro},
+            numero = ${d.numero},
+            bairro = ${d.bairro},
+            complemento = ${d.complemento || null},
+            cidade = ${d.cidade},
+            estado = ${d.estado},
             updated_at = NOW()
           WHERE id = ${pid}::uuid AND clinic_id = ${clinicId}
         `;
@@ -125,9 +132,11 @@ export async function POST(request: NextRequest) {
 
       const rows = await sql`
         INSERT INTO patients (
-          clinic_id, nome, cpf, data_nascimento, celular, email
+          clinic_id, nome, cpf, data_nascimento, celular, email,
+          cep, logradouro, numero, bairro, complemento, cidade, estado
         ) VALUES (
-          ${clinicId}, ${d.nome}, ${d.cpfCnpj}, ${d.dataNascimento}::date, ${d.celular}, ${d.email}
+          ${clinicId}, ${d.nome}, ${d.cpfCnpj}, ${d.dataNascimento}::date, ${d.celular}, ${d.email},
+          ${d.cep}, ${d.logradouro}, ${d.numero}, ${d.bairro}, ${d.complemento || null}, ${d.cidade}, ${d.estado}
         )
         RETURNING id
       `;

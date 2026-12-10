@@ -8,12 +8,16 @@ import BorrowerFieldsSection from '@/components/financiamentos/BorrowerFieldsSec
 import Stage2DocumentsPanel from '@/components/financiamentos/Stage2DocumentsPanel';
 import type { Stage2DocumentDTO } from '@/lib/stage2-documents';
 import {
+  CORREIOS_BUSCA_CEP_URL,
   CREDIT_MODALITY_OPTIONS,
+  UF_OPTIONS,
   VINCULO_OCUPACAO_OPTIONS,
   createEmptyBorrowerForm,
+  formatCep,
   formatCpfCnpj,
   formatPhoneBR,
   getCreditModalityInfo,
+  onlyDigits,
   validateStage1BasicPayload,
   validateStage2ComplementaryPayload,
   type CreditModality,
@@ -71,13 +75,22 @@ export default function PreencherFinanciamentoPublicPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [linkData, setLinkData] = useState<any>(null);
 
-  // Etapa 1: modalidade + 5 dados básicos + tratamento (se não travado) + LGPD
+  // Etapa 1: modalidade + dados de contato + endereço residencial + tratamento (se não travado) + LGPD
   const [creditModality, setCreditModality] = useState<CreditModality | null>(null);
   const [stage1Cpf, setStage1Cpf] = useState('');
   const [stage1Nome, setStage1Nome] = useState('');
   const [stage1DataNasc, setStage1DataNasc] = useState('');
   const [stage1Celular, setStage1Celular] = useState('');
   const [stage1Email, setStage1Email] = useState('');
+  const [stage1Cep, setStage1Cep] = useState('');
+  const [stage1Logradouro, setStage1Logradouro] = useState('');
+  const [stage1Numero, setStage1Numero] = useState('');
+  const [stage1Bairro, setStage1Bairro] = useState('');
+  const [stage1Complemento, setStage1Complemento] = useState('');
+  const [stage1Cidade, setStage1Cidade] = useState('');
+  const [stage1Estado, setStage1Estado] = useState('');
+  const [stage1CepLoading, setStage1CepLoading] = useState(false);
+  const [stage1CepFeedback, setStage1CepFeedback] = useState<string | null>(null);
 
   // Etapa 2: ficha completa (BorrowerFieldsSection) + infos complementares + documentos
   const [borrowerForm, setBorrowerForm] = useState<Stage2FinancingData>(() => createEmptyBorrowerForm());
@@ -162,6 +175,30 @@ export default function PreencherFinanciamentoPublicPage() {
     loadLink();
   }, [loadLink]);
 
+  async function lookupStage1Cep(cepValue: string) {
+    const digits = onlyDigits(cepValue);
+    if (digits.length !== 8) return;
+    setStage1CepLoading(true);
+    setStage1CepFeedback(null);
+    try {
+      const res = await fetch(`https://viacep.com.br/ws/${digits}/json/`);
+      const data = await res.json();
+      if (data?.erro) {
+        setStage1CepFeedback('CEP não encontrado. Preencha o endereço manualmente.');
+      } else {
+        if (data.logradouro) setStage1Logradouro(data.logradouro);
+        if (data.bairro) setStage1Bairro(data.bairro);
+        if (data.localidade) setStage1Cidade(data.localidade);
+        if (data.uf) setStage1Estado(data.uf);
+        setStage1CepFeedback('Endereço preenchido automaticamente pelo CEP.');
+      }
+    } catch {
+      setStage1CepFeedback('Não foi possível consultar o CEP automaticamente. Preencha manualmente.');
+    } finally {
+      setStage1CepLoading(false);
+    }
+  }
+
   async function handleSubmitStage1(e: React.FormEvent) {
     e.preventDefault();
     setErrors([]);
@@ -173,6 +210,13 @@ export default function PreencherFinanciamentoPublicPage() {
       dataNascimento: stage1DataNasc,
       celular: stage1Celular,
       email: stage1Email,
+      cep: stage1Cep,
+      logradouro: stage1Logradouro,
+      numero: stage1Numero,
+      bairro: stage1Bairro,
+      complemento: stage1Complemento,
+      cidade: stage1Cidade,
+      estado: stage1Estado,
     });
     const allErrors: string[] = validation.ok ? [] : [...validation.errors];
 
@@ -619,6 +663,142 @@ export default function PreencherFinanciamentoPublicPage() {
                     onChange={e => setStage1Email(e.target.value)}
                     style={inputStyle}
                   />
+                </div>
+              </div>
+            </div>
+
+            {/* Passo 3: Endereço residencial (Etapa 1) */}
+            <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '16px', padding: '24px', marginBottom: '20px', boxShadow: '0 2px 10px rgba(15,23,42,0.03)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', borderBottom: '1px solid #e2e8f0', paddingBottom: '8px', marginBottom: '14px' }}>
+                <h2 style={{ margin: 0, fontSize: '13px', fontWeight: 800, color: '#1c1d4c', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                  3. Endereço residencial
+                </h2>
+                <a
+                  href={CORREIOS_BUSCA_CEP_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ fontSize: '12px', color: '#4338ca', fontWeight: 700, textDecoration: 'underline' }}
+                >
+                  Não sabe o CEP? Consultar nos Correios
+                </a>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '14px' }}>
+                <div>
+                  <label style={labelStyle}>CEP *</label>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      required
+                      placeholder="00000-000"
+                      value={stage1Cep}
+                      onChange={e => {
+                        const formatted = formatCep(e.target.value);
+                        setStage1Cep(formatted);
+                        if (onlyDigits(formatted).length === 8) {
+                          lookupStage1Cep(formatted);
+                        }
+                      }}
+                      style={{ ...inputStyle, flex: 1 }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => lookupStage1Cep(stage1Cep)}
+                      disabled={stage1CepLoading || onlyDigits(stage1Cep).length !== 8}
+                      style={{
+                        padding: '0 12px',
+                        background: '#eef2ff',
+                        color: '#4338ca',
+                        border: '1px solid #c7d2fe',
+                        borderRadius: '8px',
+                        fontSize: '12px',
+                        fontWeight: 700,
+                        cursor: stage1CepLoading || onlyDigits(stage1Cep).length !== 8 ? 'not-allowed' : 'pointer',
+                        fontFamily: 'inherit',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {stage1CepLoading ? '…' : 'Buscar'}
+                    </button>
+                  </div>
+                  {stage1CepFeedback && (
+                    <p style={{ margin: '4px 0 0', fontSize: '11.5px', color: '#64748b' }}>{stage1CepFeedback}</p>
+                  )}
+                </div>
+
+                <div style={{ gridColumn: '1 / -1' }}>
+                  <label style={labelStyle}>Logradouro (Rua / Avenida) *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Rua, Avenida, Travessa…"
+                    value={stage1Logradouro}
+                    onChange={e => setStage1Logradouro(e.target.value)}
+                    style={inputStyle}
+                  />
+                </div>
+
+                <div>
+                  <label style={labelStyle}>Número *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Nº ou S/N"
+                    value={stage1Numero}
+                    onChange={e => setStage1Numero(e.target.value)}
+                    style={inputStyle}
+                  />
+                </div>
+
+                <div>
+                  <label style={labelStyle}>Bairro *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Bairro"
+                    value={stage1Bairro}
+                    onChange={e => setStage1Bairro(e.target.value)}
+                    style={inputStyle}
+                  />
+                </div>
+
+                <div>
+                  <label style={labelStyle}>Complemento</label>
+                  <input
+                    type="text"
+                    placeholder="Apto, Bloco, Casa (opcional)"
+                    value={stage1Complemento}
+                    onChange={e => setStage1Complemento(e.target.value)}
+                    style={inputStyle}
+                  />
+                </div>
+
+                <div>
+                  <label style={labelStyle}>Cidade *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Cidade"
+                    value={stage1Cidade}
+                    onChange={e => setStage1Cidade(e.target.value)}
+                    style={inputStyle}
+                  />
+                </div>
+
+                <div>
+                  <label style={labelStyle}>Estado (UF) *</label>
+                  <select
+                    required
+                    value={stage1Estado}
+                    onChange={e => setStage1Estado(e.target.value)}
+                    style={inputStyle}
+                  >
+                    <option value="">SELECIONE</option>
+                    {UF_OPTIONS.map(uf => (
+                      <option key={uf} value={uf}>{uf}</option>
+                    ))}
+                  </select>
                 </div>
               </div>
             </div>

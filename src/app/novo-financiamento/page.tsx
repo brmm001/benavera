@@ -9,11 +9,15 @@ import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import ClientFillLinkModal from '@/components/financiamentos/ClientFillLinkModal';
 import {
+  CORREIOS_BUSCA_CEP_URL,
   CREDIT_MODALITY_OPTIONS,
+  UF_OPTIONS,
+  formatCep,
   formatCpfCnpj,
   formatPhoneBR,
   getCreditModalityInfo,
   normalizeDateInput,
+  onlyDigits,
   validateStage1BasicPayload,
   type CreditModality,
 } from '@/lib/financing-fields';
@@ -28,6 +32,13 @@ interface PatientRow {
   data_nascimento?: string | null;
   celular?: string | null;
   email?: string | null;
+  cep?: string | null;
+  logradouro?: string | null;
+  numero?: string | null;
+  bairro?: string | null;
+  complemento?: string | null;
+  cidade?: string | null;
+  estado?: string | null;
 }
 
 const CATEGORIAS = [
@@ -86,12 +97,21 @@ export default function NovoFinanciamentoPage() {
   const [showDropdown, setShowDropdown] = useState(false);
   const searchTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Etapa 1: 5 campos essenciais
+  // Etapa 1: dados iniciais de contato + endereço residencial
   const [cpfCnpj, setCpfCnpj] = useState('');
   const [nome, setNome] = useState('');
   const [dataNascimento, setDataNascimento] = useState('');
   const [celular, setCelular] = useState('');
   const [email, setEmail] = useState('');
+  const [cep, setCep] = useState('');
+  const [logradouro, setLogradouro] = useState('');
+  const [numero, setNumero] = useState('');
+  const [bairro, setBairro] = useState('');
+  const [complemento, setComplemento] = useState('');
+  const [cidade, setCidade] = useState('');
+  const [estado, setEstado] = useState('');
+  const [cepLoading, setCepLoading] = useState(false);
+  const [cepFeedback, setCepFeedback] = useState<string | null>(null);
   const [formErrors, setFormErrors] = useState<string[]>([]);
 
   // Tratamento e valores
@@ -131,6 +151,13 @@ export default function NovoFinanciamentoPage() {
             setDataNascimento(normalizeDateInput(p.data_nascimento));
             setCelular(formatPhoneBR(p.celular || ''));
             setEmail(p.email || '');
+            setCep(formatCep(p.cep || ''));
+            setLogradouro(p.logradouro || '');
+            setNumero(p.numero || '');
+            setBairro(p.bairro || '');
+            setComplemento(p.complemento || '');
+            setCidade(p.cidade || '');
+            setEstado(p.estado || '');
           }
         })
         .catch(() => {});
@@ -159,6 +186,30 @@ export default function NovoFinanciamentoPage() {
     };
   }, [searchQuery]);
 
+  async function lookupCep(cepValue: string) {
+    const digits = onlyDigits(cepValue);
+    if (digits.length !== 8) return;
+    setCepLoading(true);
+    setCepFeedback(null);
+    try {
+      const res = await fetch(`https://viacep.com.br/ws/${digits}/json/`);
+      const data = await res.json();
+      if (data?.erro) {
+        setCepFeedback('CEP não encontrado. Preencha o endereço manualmente.');
+      } else {
+        if (data.logradouro) setLogradouro(data.logradouro);
+        if (data.bairro) setBairro(data.bairro);
+        if (data.localidade) setCidade(data.localidade);
+        if (data.uf) setEstado(data.uf);
+        setCepFeedback('Endereço preenchido automaticamente pelo CEP.');
+      }
+    } catch {
+      setCepFeedback('Não foi possível consultar o CEP automaticamente. Preencha manualmente.');
+    } finally {
+      setCepLoading(false);
+    }
+  }
+
   function handleSelectModality(mod: CreditModality) {
     setCreditModality(mod);
     setFormErrors([]);
@@ -175,6 +226,13 @@ export default function NovoFinanciamentoPage() {
       dataNascimento,
       celular,
       email,
+      cep,
+      logradouro,
+      numero,
+      bairro,
+      complemento,
+      cidade,
+      estado,
     });
     if (!validation.ok) {
       setFormErrors(validation.errors);
@@ -186,6 +244,13 @@ export default function NovoFinanciamentoPage() {
     setDataNascimento(validation.data.dataNascimento);
     setCelular(validation.data.celular);
     setEmail(validation.data.email);
+    setCep(validation.data.cep);
+    setLogradouro(validation.data.logradouro);
+    setNumero(validation.data.numero);
+    setBairro(validation.data.bairro);
+    setComplemento(validation.data.complemento);
+    setCidade(validation.data.cidade);
+    setEstado(validation.data.estado);
     setStep('treatment');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -199,6 +264,13 @@ export default function NovoFinanciamentoPage() {
       dataNascimento,
       celular,
       email,
+      cep,
+      logradouro,
+      numero,
+      bairro,
+      complemento,
+      cidade,
+      estado,
     });
     if (!validation.ok) {
       setFormErrors(validation.errors);
@@ -440,23 +512,23 @@ export default function NovoFinanciamentoPage() {
                 lineHeight: 1.55,
               }}
             >
-              <strong>Como funciona agora (2 etapas rápidas):</strong> na <strong>Etapa 1</strong> você informa apenas a modalidade,
-              CPF, nome, data de aniversário, telefone e e-mail do paciente + valor do tratamento. Quando a análise liberar a{' '}
-              <strong>Etapa 2</strong>, abrimos a ficha completa (RG, endereço, referências, renda e dados bancários) junto com o envio de documentos.
+              <strong>Como funciona agora (2 etapas rápidas):</strong> na <strong>Etapa 1</strong> você informa a modalidade,
+              CPF, nome, data de aniversário, telefone, e-mail e endereço do paciente + valor do tratamento. Quando a análise liberar a{' '}
+              <strong>Etapa 2</strong>, abrimos a ficha completa (RG, referências, renda e dados bancários) junto com o envio de documentos.
             </div>
           </div>
         )}
 
-        {/* ── STEP 2: DADOS BÁSICOS DO PACIENTE (5 CAMPOS) ────────────── */}
+        {/* ── STEP 2: DADOS DE CONTATO E ENDEREÇO DO PACIENTE ─────────── */}
         {step === 'patient' && (
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '14px', flexWrap: 'wrap', marginBottom: '18px' }}>
               <div>
                 <h2 style={{ margin: '0 0 8px', fontSize: '26px', fontWeight: '800', color: '#1c1d4c' }}>
-                  Etapa 1 — Dados para contato
+                  Etapa 1 — Dados para contato e endereço
                 </h2>
                 <p style={{ margin: 0, color: '#64748b', fontSize: '14px' }}>
-                  Informe os dados básicos do cliente para iniciar a análise. Todos os campos abaixo são obrigatórios.
+                  Informe os dados de contato e o endereço residencial do cliente para iniciar a análise.
                 </p>
               </div>
               <button
@@ -551,6 +623,14 @@ export default function NovoFinanciamentoPage() {
                       setDataNascimento('');
                       setCelular('');
                       setEmail('');
+                      setCep('');
+                      setLogradouro('');
+                      setNumero('');
+                      setBairro('');
+                      setComplemento('');
+                      setCidade('');
+                      setEstado('');
+                      setCepFeedback(null);
                     }}
                     style={{
                       background: 'none',
@@ -604,6 +684,14 @@ export default function NovoFinanciamentoPage() {
                           setDataNascimento(normalizeDateInput(p.data_nascimento));
                           setCelular(formatPhoneBR(p.celular || ''));
                           setEmail(p.email || '');
+                          setCep(formatCep(p.cep || ''));
+                          setLogradouro(p.logradouro || '');
+                          setNumero(p.numero || '');
+                          setBairro(p.bairro || '');
+                          setComplemento(p.complemento || '');
+                          setCidade(p.cidade || '');
+                          setEstado(p.estado || '');
+                          setCepFeedback(null);
                           setShowDropdown(false);
                           setFormErrors([]);
                         }}
@@ -714,6 +802,136 @@ export default function NovoFinanciamentoPage() {
                     onChange={e => setEmail(e.target.value)}
                     style={inputStyle}
                   />
+                </div>
+              </div>
+
+              {/* Endereço Residencial na Etapa 1 */}
+              <div style={{ marginTop: '24px', paddingTop: '20px', borderTop: '1px solid #e2e8f0' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '12px' }}>
+                  <h3 style={{ margin: 0, fontSize: '13px', fontWeight: 800, color: '#1c1d4c', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                    📍 Endereço residencial
+                  </h3>
+                  <a
+                    href={CORREIOS_BUSCA_CEP_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{ fontSize: '12px', color: '#4338ca', fontWeight: 700, textDecoration: 'underline' }}
+                  >
+                    Não sabe o CEP? Consultar nos Correios
+                  </a>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '14px' }}>
+                  <div>
+                    <label style={labelStyle}>CEP <span style={{ color: '#dc2626' }}>*</span></label>
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        placeholder="00000-000"
+                        value={cep}
+                        onChange={e => {
+                          const formatted = formatCep(e.target.value);
+                          setCep(formatted);
+                          if (onlyDigits(formatted).length === 8) {
+                            lookupCep(formatted);
+                          }
+                        }}
+                        style={{ ...inputStyle, flex: 1 }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => lookupCep(cep)}
+                        disabled={cepLoading || onlyDigits(cep).length !== 8}
+                        style={{
+                          padding: '0 12px',
+                          background: '#eef2ff',
+                          color: '#4338ca',
+                          border: '1px solid #c7d2fe',
+                          borderRadius: '10px',
+                          fontSize: '12px',
+                          fontWeight: 700,
+                          cursor: cepLoading || onlyDigits(cep).length !== 8 ? 'not-allowed' : 'pointer',
+                          fontFamily: 'inherit',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {cepLoading ? '…' : 'Buscar'}
+                      </button>
+                    </div>
+                    {cepFeedback && (
+                      <p style={{ margin: '4px 0 0', fontSize: '11.5px', color: '#64748b' }}>{cepFeedback}</p>
+                    )}
+                  </div>
+
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    <label style={labelStyle}>Logradouro (Rua / Avenida) <span style={{ color: '#dc2626' }}>*</span></label>
+                    <input
+                      type="text"
+                      placeholder="Rua, Avenida, Travessa…"
+                      value={logradouro}
+                      onChange={e => setLogradouro(e.target.value)}
+                      style={inputStyle}
+                    />
+                  </div>
+
+                  <div>
+                    <label style={labelStyle}>Número <span style={{ color: '#dc2626' }}>*</span></label>
+                    <input
+                      type="text"
+                      placeholder="Nº ou S/N"
+                      value={numero}
+                      onChange={e => setNumero(e.target.value)}
+                      style={inputStyle}
+                    />
+                  </div>
+
+                  <div>
+                    <label style={labelStyle}>Bairro <span style={{ color: '#dc2626' }}>*</span></label>
+                    <input
+                      type="text"
+                      placeholder="Bairro"
+                      value={bairro}
+                      onChange={e => setBairro(e.target.value)}
+                      style={inputStyle}
+                    />
+                  </div>
+
+                  <div>
+                    <label style={labelStyle}>Complemento</label>
+                    <input
+                      type="text"
+                      placeholder="Apto, Bloco, Casa (opcional)"
+                      value={complemento}
+                      onChange={e => setComplemento(e.target.value)}
+                      style={inputStyle}
+                    />
+                  </div>
+
+                  <div>
+                    <label style={labelStyle}>Cidade <span style={{ color: '#dc2626' }}>*</span></label>
+                    <input
+                      type="text"
+                      placeholder="Cidade"
+                      value={cidade}
+                      onChange={e => setCidade(e.target.value)}
+                      style={inputStyle}
+                    />
+                  </div>
+
+                  <div>
+                    <label style={labelStyle}>Estado (UF) <span style={{ color: '#dc2626' }}>*</span></label>
+                    <select
+                      value={estado}
+                      onChange={e => setEstado(e.target.value)}
+                      style={inputStyle}
+                    >
+                      <option value="">SELECIONE</option>
+                      {UF_OPTIONS.map(uf => (
+                        <option key={uf} value={uf}>{uf}</option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1046,6 +1264,14 @@ export default function NovoFinanciamentoPage() {
                       setDataNascimento('');
                       setCelular('');
                       setEmail('');
+                      setCep('');
+                      setLogradouro('');
+                      setNumero('');
+                      setBairro('');
+                      setComplemento('');
+                      setCidade('');
+                      setEstado('');
+                      setCepFeedback(null);
                       setFormErrors([]);
                       setCategoria('odontologia');
                       setProcedimento('');

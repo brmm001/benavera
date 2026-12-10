@@ -67,6 +67,13 @@ export interface Stage1BasicData {
   dataNascimento: string; // YYYY-MM-DD
   celular: string;
   email: string;
+  cep: string;
+  logradouro: string;
+  numero: string;
+  bairro: string;
+  complemento: string;
+  cidade: string;
+  estado: string;
 }
 
 export const SEXO_OPTIONS = ['MASCULINO', 'FEMININO'] as const;
@@ -516,6 +523,39 @@ export function validateStage1BasicPayload(
     errors.push('E-mail para contato válido é obrigatório.');
   }
 
+  // Endereço Residencial
+  const cep = formatCep(str('cep'));
+  if (onlyDigits(cep).length !== 8) {
+    errors.push('CEP é obrigatório e deve ter 8 dígitos.');
+  }
+
+  const logradouro = str('logradouro');
+  if (logradouro.length < 2) {
+    errors.push('Logradouro (rua/avenida) é obrigatório.');
+  }
+
+  const numero = str('numero');
+  if (!numero) {
+    errors.push('Número do endereço é obrigatório.');
+  }
+
+  const bairro = str('bairro');
+  if (bairro.length < 2) {
+    errors.push('Bairro é obrigatório.');
+  }
+
+  const complemento = str('complemento');
+
+  const cidade = str('cidade');
+  if (cidade.length < 2) {
+    errors.push('Cidade é obrigatória.');
+  }
+
+  const estado = str('estado').toUpperCase();
+  if (!UF_SET.has(estado)) {
+    errors.push('Estado (UF) do endereço é obrigatório.');
+  }
+
   if (errors.length > 0 || !creditModality) {
     return { ok: false, errors };
   }
@@ -529,6 +569,13 @@ export function validateStage1BasicPayload(
       dataNascimento,
       celular,
       email,
+      cep,
+      logradouro,
+      numero,
+      bairro,
+      complemento,
+      cidade,
+      estado,
     },
   };
 }

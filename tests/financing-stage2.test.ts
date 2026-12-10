@@ -318,11 +318,11 @@ describe('Etapa 1 Simplificada — Modalidade de Crédito e 5 Dados Básicos', (
     assert.equal(getCreditModalityInfo('CREDITO_PESSOAL_CONTA_LUZ')?.shortLabel, 'Crédito Pessoal (Conta de Luz)');
   });
 
-  it('valida Etapa 1 exigindo modalidade + CPF, nome, data de aniversário, telefone e e-mail (sem exigir RG/endereço)', () => {
+  it('valida Etapa 1 exigindo modalidade + contato + endereço residencial (sem exigir RG/referências)', () => {
     const missing = validateStage1BasicPayload({});
     assert.equal(missing.ok, false);
     if (!missing.ok) {
-      assert.equal(missing.errors.length, 6);
+      assert.equal(missing.errors.length, 12);
     }
 
     const okClt = validateStage1BasicPayload({
@@ -332,6 +332,13 @@ describe('Etapa 1 Simplificada — Modalidade de Crédito e 5 Dados Básicos', (
       dataNascimento: '1988-07-15',
       celular: '11988887777',
       email: 'JOAO@EXEMPLO.COM',
+      cep: '01310100',
+      logradouro: 'Avenida Paulista',
+      numero: '1000',
+      bairro: 'Bela Vista',
+      complemento: 'Apto 42',
+      cidade: 'São Paulo',
+      estado: 'sp',
     });
     assert.equal(okClt.ok, true);
     if (okClt.ok) {
@@ -339,6 +346,8 @@ describe('Etapa 1 Simplificada — Modalidade de Crédito e 5 Dados Básicos', (
       assert.equal(okClt.data.cpfCnpj, '123.456.789-01');
       assert.equal(okClt.data.celular, '(11) 98888-7777');
       assert.equal(okClt.data.email, 'joao@exemplo.com');
+      assert.equal(okClt.data.cep, '01310-100');
+      assert.equal(okClt.data.estado, 'SP');
     }
 
     const okLuz = validateStage1BasicPayload({
@@ -348,11 +357,19 @@ describe('Etapa 1 Simplificada — Modalidade de Crédito e 5 Dados Básicos', (
       data_nascimento: '1992-03-22',
       telefone: '21999990000',
       email: 'maria@exemplo.com.br',
+      cep: '20040-020',
+      logradouro: 'Rua da Assembleia',
+      numero: '10',
+      bairro: 'Centro',
+      cidade: 'Rio de Janeiro',
+      estado: 'RJ',
     });
     assert.equal(okLuz.ok, true);
     if (okLuz.ok) {
       assert.equal(okLuz.data.creditModality, 'CREDITO_PESSOAL_CONTA_LUZ');
       assert.equal(okLuz.data.cpfCnpj, '987.654.321-00');
+      assert.equal(okLuz.data.cep, '20040-020');
+      assert.equal(okLuz.data.complemento, '');
     }
   });
 
