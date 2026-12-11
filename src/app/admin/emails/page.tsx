@@ -382,6 +382,9 @@ export default function AdminEmailsPage() {
             <span style={{ padding: '6px 12px', borderRadius: '20px', fontSize: '12px', fontWeight: '700', background: data.config.resendConfigured ? '#ecfdf5' : '#fffbeb', color: data.config.resendConfigured ? '#047857' : '#92400e', border: `1px solid ${data.config.resendConfigured ? '#a7f3d0' : '#fde68a'}` }}>
               {data.config.resendConfigured ? '✓ Resend conectado' : '⚠ Configurar RESEND_API_KEY'}
             </span>
+            <span style={{ padding: '6px 12px', borderRadius: '20px', fontSize: '12px', fontWeight: '700', background: '#f0f4ff', color: '#3730a3', border: '1px solid #c7d2fe' }}>
+              ✉ {data.config.fromEmail}
+            </span>
             <span style={{ padding: '6px 12px', borderRadius: '20px', fontSize: '12px', fontWeight: '700', background: data.config.webhookConfigured ? '#eff6ff' : '#f8fafc', color: data.config.webhookConfigured ? '#1d4ed8' : '#64748b', border: '1px solid #e2e8f0' }}>
               {data.config.webhookConfigured ? '✓ Webhook Svix ativo' : 'Webhook Svix opcional'}
             </span>
@@ -397,7 +400,7 @@ export default function AdminEmailsPage() {
 
       {data?.config.domainVerificationIssue && (
         <div style={{ marginBottom: '18px', padding: '14px 18px', borderRadius: '10px', fontSize: '13px', lineHeight: 1.55, background: '#fffbeb', color: '#92400e', border: '1px solid #fcd34d' }}>
-          <strong>Atenção — Domínio remetente não verificado no Resend:</strong> envios recentes com <code>{data.config.fromEmail}</code> foram rejeitados pelo Resend porque o domínio ainda não foi verificado em <code>resend.com/domains</code>. O sistema ativa automaticamente o remetente verificado de contingência (<code>{data.config.fallbackFromEmail || 'onboarding@resend.dev'}</code>) para entregas ao titular da conta Resend, mas verifique o domínio <code>benavera.com.br</code> no Resend para liberar 100% dos envios externos (clínicas e pacientes).
+          <strong>Atenção — Domínio remetente não verificado no Resend:</strong> envios recentes foram rejeitados pelo Resend porque o domínio ainda não estava verificado em <code>resend.com/domains</code>. O remetente ativo agora é <code>{data.config.fromEmail}</code> — confirme que o domínio <code>benavera.online</code> está <strong>Verified</strong> na conta Resend vinculada à <code>RESEND_API_KEY</code> para liberar 100% dos envios.
         </div>
       )}
 
@@ -788,7 +791,7 @@ export default function AdminEmailsPage() {
               type="email"
               value={settingsDraft.reply_to_email || ''}
               onChange={e => setSettingsDraft({ ...settingsDraft, reply_to_email: e.target.value || null })}
-              placeholder="contato@benavera.com.br"
+              placeholder="contato@benavera.online"
               style={{ width: '100%', padding: '10px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '13px', boxSizing: 'border-box' }}
             />
           </div>

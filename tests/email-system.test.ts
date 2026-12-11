@@ -5,7 +5,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import {
+  DEFAULT_FROM_EMAIL,
   deliverWithResilience,
+  getFromEmail,
   GUARANTEED_NEW_FINANCING_ALERT_EMAIL,
   isDomainNotVerifiedError,
   isRetryableEmailError,
@@ -353,5 +355,27 @@ describe('Sistema de E-mails Resend — Svix Webhook, Períodos e Templates', ()
     assert.equal(res.error, undefined);
     assert.equal(isRetryableEmailError({ statusCode: 500 }), true);
     assert.equal(isRetryableEmailError({ statusCode: 422, errorMessage: 'Invalid email' }), false);
+  });
+
+  it('getFromEmail usa benavera.online como remetente oficial e converte @benavera.com.br legado', () => {
+    const prevEmailFrom = process.env.EMAIL_FROM;
+    const prevResendFrom = process.env.RESEND_FROM_EMAIL;
+    try {
+      delete process.env.EMAIL_FROM;
+      delete process.env.RESEND_FROM_EMAIL;
+      assert.equal(DEFAULT_FROM_EMAIL, 'Benavera <noreply@benavera.online>');
+      assert.equal(getFromEmail(), 'Benavera <noreply@benavera.online>');
+
+      process.env.EMAIL_FROM = 'Benavera <noreply@benavera.com.br>';
+      assert.equal(getFromEmail(), 'Benavera <noreply@benavera.online>');
+
+      process.env.EMAIL_FROM = 'Benavera <contato@benavera.online>';
+      assert.equal(getFromEmail(), 'Benavera <contato@benavera.online>');
+    } finally {
+      if (prevEmailFrom === undefined) delete process.env.EMAIL_FROM;
+      else process.env.EMAIL_FROM = prevEmailFrom;
+      if (prevResendFrom === undefined) delete process.env.RESEND_FROM_EMAIL;
+      else process.env.RESEND_FROM_EMAIL = prevResendFrom;
+    }
   });
 });

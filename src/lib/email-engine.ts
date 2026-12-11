@@ -81,9 +81,15 @@ export function isResendConfigured(): boolean {
   return Boolean((process.env.RESEND_API_KEY || '').trim());
 }
 
+export const DEFAULT_FROM_EMAIL = 'Benavera <noreply@benavera.online>';
+
 export function getFromEmail(): string {
   const configured = (process.env.EMAIL_FROM || process.env.RESEND_FROM_EMAIL || '').trim();
-  return configured || 'Benavera <noreply@benavera.com.br>';
+  if (!configured) return DEFAULT_FROM_EMAIL;
+  if (/@benavera\.com\.br\b/i.test(configured)) {
+    return configured.replace(/@benavera\.com\.br\b/gi, '@benavera.online');
+  }
+  return configured;
 }
 
 export function getFallbackFromEmail(): string {
