@@ -2,6 +2,7 @@
 // Login exclusivo do representante de vendas
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 
 export default function RepresentanteLoginPage() {
   const router = useRouter();
@@ -55,7 +56,12 @@ export default function RepresentanteLoginPage() {
 
         <label style={{ display: 'block', color: 'rgba(255,255,255,.6)', fontSize: 12, fontWeight: 600, marginBottom: 6 }}>E-mail</label>
         <input style={input} type="email" autoComplete="username" required value={email} onChange={e => setEmail(e.target.value)} />
-        <label style={{ display: 'block', color: 'rgba(255,255,255,.6)', fontSize: 12, fontWeight: 600, margin: '16px 0 6px' }}>Senha</label>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '16px 0 6px' }}>
+          <label style={{ display: 'block', color: 'rgba(255,255,255,.6)', fontSize: 12, fontWeight: 600, margin: 0 }}>Senha</label>
+          <Link href="/esqueci-senha?origem=representante" style={{ color: '#6ee7b7', fontSize: 12, fontWeight: 600, textDecoration: 'none' }}>
+            Esqueci minha senha
+          </Link>
+        </div>
         <input style={input} type="password" autoComplete="current-password" required value={password} onChange={e => setPassword(e.target.value)} />
         <button type="submit" disabled={loading} style={{ width: '100%', marginTop: 24, padding: 14, borderRadius: 12, border: 'none', background: 'linear-gradient(135deg,#10b981,#059669)', color: '#fff', fontWeight: 700, fontSize: 15, cursor: loading ? 'wait' : 'pointer', opacity: loading ? 0.7 : 1 }}>
           {loading ? 'Entrando…' : 'Entrar'}

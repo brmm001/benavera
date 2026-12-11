@@ -8,6 +8,7 @@ import bcrypt from 'bcryptjs';
 import { cookies } from 'next/headers';
 import { getAdminToken, COOKIE_NAME as BV_ADMIN_COOKIE_NAME } from './auth-config';
 import { getJwtKey, safeEqual } from './secrets';
+import { isSessionInvalidatedByPasswordChange } from './password-policy';
 
 const COOKIE_NAME = 'benavera_session';
 const SESSION_DAYS = 7;
@@ -50,7 +51,7 @@ async function revalidateSession(session: SessionPayload): Promise<SessionPayloa
   try {
     if (!session?.userId) return null;
     const rows = await sql`
-      SELECT u.id, u.email, u.name, u.role, u.ativo, u.clinic_id,
+      SELECT u.id, u.email, u.name, u.role, u.ativo, u.clinic_id, u.password_changed_at,
              c.nome_fantasia AS clinic_name, c.ativo AS clinic_ativo
       FROM users u
       LEFT JOIN clinics c ON c.id = u.clinic_id
@@ -63,6 +64,9 @@ async function revalidateSession(session: SessionPayload): Promise<SessionPayloa
     if (u.clinic_id && !u.clinic_ativo) return null;
     if (String(u.role) !== String(session.role)) return null;
     if (String(u.clinic_id || '') !== String(session.clinicId || '')) return null;
+    if (isSessionInvalidatedByPasswordChange(session.iat, u.password_changed_at as string | Date | null | undefined)) {
+      return null;
+    }
 
     // Representante de vendas: precisa ter cadastro ativo em `representantes`
     if (String(u.role) === 'REPRESENTANTE') {

@@ -2,6 +2,7 @@
 import { headers } from 'next/headers';
 import { getRepresentanteSession } from '@/lib/representantes-db';
 import { RepresentantePerfilForm } from '@/components/RepresentantePerfilForm';
+import ChangePasswordCard from '@/components/auth/ChangePasswordCard';
 import { pct, periodoLabel } from '@/components/rep-format';
 
 export const dynamic = 'force-dynamic';
@@ -40,13 +41,19 @@ export default async function RepresentantePerfil() {
         </p>
       </div>
 
-      <div className="rep-card">
+      <div className="rep-card" style={{ marginBottom: 18 }}>
         <h3>Dados de contato e pagamento</h3>
         <RepresentantePerfilForm
           mode="dados"
           initial={{ nome: ctx.rep.nome, email: ctx.rep.email, telefone: ctx.rep.telefone ?? '', documento: ctx.rep.documento ?? '', tipo_pix: ctx.rep.tipo_pix ?? 'cpf', chave_pix: ctx.rep.chave_pix ?? '', notif_email: ctx.rep.notif_email }}
         />
       </div>
+
+      <ChangePasswordCard
+        accentColor="#059669"
+        title="Alterar senha de acesso"
+        subtitle="Atualize sua senha do Portal do Representante. Ao salvar, sessões em outros dispositivos serão encerradas."
+      />
     </div>
   );
 }

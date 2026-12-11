@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import ChangePasswordCard from '@/components/auth/ChangePasswordCard';
 
 export default function AdminConfiguracoesPage() {
   const [saved, setSaved] = useState(false);
@@ -102,6 +103,14 @@ export default function AdminConfiguracoesPage() {
           </button>
         </div>
       </form>
+
+      <div style={{ marginTop: '32px' }}>
+        <ChangePasswordCard
+          accentColor="#0f172a"
+          title="Segurança e Senha da Conta"
+          subtitle="Altere a senha do seu usuário administrativo. Outras sessões ativas serão encerradas automaticamente."
+        />
+      </div>
     </div>
   );
 }

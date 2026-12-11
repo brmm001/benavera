@@ -4,6 +4,7 @@
 
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 
 export default function AtendenteLoginPage() {
   const router = useRouter();
@@ -179,9 +180,14 @@ export default function AtendenteLoginPage() {
 
           {/* Senha */}
           <div>
-            <label style={{ display: 'block', fontSize: '12px', fontWeight: '600', color: 'rgba(255,255,255,0.5)', marginBottom: '8px', letterSpacing: '0.3px' }}>
-              SENHA
-            </label>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: '600', color: 'rgba(255,255,255,0.5)', margin: 0, letterSpacing: '0.3px' }}>
+                SENHA
+              </label>
+              <Link href="/esqueci-senha?origem=atendente" style={{ fontSize: '12px', fontWeight: '600', color: '#6ee7b7', textDecoration: 'none' }}>
+                Esqueci minha senha
+              </Link>
+            </div>
             <div style={{ position: 'relative' }}>
               <input
                 id="atendente-password"

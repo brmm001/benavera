@@ -11,6 +11,7 @@ const NAV_ITEMS = [
   { href: '/atendente/leads', label: 'Meus Leads', icon: '🎯' },
   { href: '/atendente/clinicas', label: 'Minhas Clínicas', icon: '🏥' },
   { href: '/atendente/comissoes', label: 'Minhas Comissões', icon: '💰' },
+  { href: '/atendente/senha', label: 'Minha Senha', icon: '🔐' },
 ];
 
 export function AtendenteSidebar({

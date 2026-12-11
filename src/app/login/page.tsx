@@ -3,6 +3,7 @@
 
 import { useState, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import Link from 'next/link';
 
 function LoginForm() {
   const router = useRouter();
@@ -137,9 +138,17 @@ function LoginForm() {
           </div>
 
           <div style={{ marginBottom: '28px' }}>
-            <label style={{ display: 'block', fontSize: '13px', fontWeight: '600', color: '#334155', marginBottom: '8px' }}>
-              Senha
-            </label>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+              <label style={{ display: 'block', fontSize: '13px', fontWeight: '600', color: '#334155', margin: 0 }}>
+                Senha
+              </label>
+              <Link
+                href="/esqueci-senha?origem=clinic"
+                style={{ fontSize: '12.5px', fontWeight: '600', color: '#4040ca', textDecoration: 'none' }}
+              >
+                Esqueci minha senha
+              </Link>
+            </div>
             <input
               type="password"
               value={password}

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import ChangePasswordCard from '@/components/auth/ChangePasswordCard';
 
 export default function ConfiguracoesPage() {
   const [loading, setLoading] = useState(true);
@@ -277,6 +278,10 @@ export default function ConfiguracoesPage() {
           </button>
         </div>
       </form>
+
+      <div style={{ marginTop: '32px' }}>
+        <ChangePasswordCard accentColor="#6370f1" />
+      </div>
     </div>
   );
 }

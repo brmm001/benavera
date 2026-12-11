@@ -5,6 +5,7 @@ import {
   dispatchEmail,
   getBaseUrl,
   type EmailDispatchResult,
+  type EmailRecipientType,
 } from './email-engine';
 
 export type { EmailDispatchResult };
@@ -1860,5 +1861,101 @@ export async function sendTestEmail(opts: { to: string; recipientName?: string; 
     subject: built.subject,
     html: built.html,
     metadata: { triggeredBy: opts.triggeredBy },
+  });
+}
+
+// ─── 9. Troca e Recuperação de Senhas ────────────────────────────────────────
+
+export async function sendPasswordResetLinkEmail(opts: {
+  to: string;
+  userName: string;
+  userId: string;
+  recipientType: EmailRecipientType;
+  resetUrl: string;
+  expiresMinutes: number;
+  ipAddress?: string | null;
+}): Promise<EmailDispatchResult> {
+  const nowStr = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+  const safeUrl = escapeHtml(opts.resetUrl);
+  const content = `
+    <div style="border-top:4px solid #4040ca;padding:36px;">
+      <div style="font-size:32px;margin-bottom:10px;">🔐</div>
+      <h1 style="font-size:22px;font-weight:800;color:#0f172a;margin:0 0 10px;">Redefinição de senha solicitada</h1>
+      <p style="font-size:15px;color:#475569;line-height:1.6;margin:0 0 18px;">
+        Olá, <strong>${escapeHtml(opts.userName)}</strong>! Recebemos uma solicitação para redefinir a senha da sua conta na <strong>Benavera</strong>.
+      </p>
+      <p style="font-size:14px;color:#475569;line-height:1.6;margin:0 0 18px;">
+        Clique no botão abaixo para criar uma nova senha. Este link é de <strong>uso único</strong> e expira em <strong>${opts.expiresMinutes} minutos</strong>.
+      </p>
+      ${ctaButton('Redefinir minha senha →', opts.resetUrl, '#4040ca')}
+      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px 16px;margin:20px 0;font-size:12.5px;color:#475569;line-height:1.6;">
+        <p style="margin:0 0 6px;">Se o botão não funcionar, copie e cole o link abaixo no navegador:</p>
+        <p style="margin:0;word-break:break-all;font-family:monospace;color:#4040ca;">${safeUrl}</p>
+      </div>
+      <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:12px 14px;font-size:12.5px;color:#92400e;line-height:1.55;">
+        <strong>Não foi você?</strong> Se você não solicitou a troca de senha, basta ignorar este e-mail — sua senha atual permanece inalterada e segura.<br/>
+        <span style="color:#b45309;">Solicitado em ${escapeHtml(nowStr)}${opts.ipAddress ? ` · IP ${escapeHtml(opts.ipAddress)}` : ''}.</span>
+      </div>
+    </div>
+  `;
+
+  return dispatchEmail({
+    to: opts.to,
+    recipientName: opts.userName,
+    recipientType: opts.recipientType,
+    recipientId: opts.userId,
+    category: 'CREDENTIAL',
+    template: 'password_reset_link',
+    subject: '🔐 Redefina sua senha de acesso — Benavera',
+    html: baseLayout(content, `Link seguro para redefinir sua senha Benavera (válido por ${opts.expiresMinutes} min).`),
+    redactBody: true,
+    metadata: { userId: opts.userId, expiresMinutes: opts.expiresMinutes },
+  });
+}
+
+export async function sendPasswordChangedConfirmationEmail(opts: {
+  to: string;
+  userName: string;
+  userId: string;
+  recipientType: EmailRecipientType;
+  changedVia: 'RESET_LINK' | 'SELF_CHANGE';
+  loginUrl: string;
+  ipAddress?: string | null;
+}): Promise<EmailDispatchResult> {
+  const nowStr = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+  const methodLabel =
+    opts.changedVia === 'RESET_LINK'
+      ? 'link de recuperação enviado por e-mail'
+      : 'painel de configurações da conta';
+
+  const content = `
+    <div style="border-top:4px solid #10b981;padding:36px;">
+      <div style="font-size:32px;margin-bottom:10px;">✅</div>
+      <h1 style="font-size:21px;font-weight:800;color:#0f172a;margin:0 0 8px;">Sua senha foi alterada com sucesso</h1>
+      <p style="font-size:15px;color:#475569;line-height:1.6;margin:0 0 18px;">
+        Olá, <strong>${escapeHtml(opts.userName)}</strong>! Confirmamos que a senha da sua conta na <strong>Benavera</strong> foi atualizada via <strong>${escapeHtml(methodLabel)}</strong>.
+      </p>
+      <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:14px 16px;margin:16px 0;font-size:13px;color:#065f46;line-height:1.6;">
+        <strong>Data/hora:</strong> ${escapeHtml(nowStr)}<br/>
+        ${opts.ipAddress ? `<strong>IP registrado:</strong> ${escapeHtml(opts.ipAddress)}<br/>` : ''}
+        <strong>Segurança:</strong> por proteção, todas as sessões antigas em outros dispositivos foram encerradas automaticamente.
+      </div>
+      ${ctaButton('Acessar minha conta →', opts.loginUrl, '#10b981')}
+      <p style="font-size:12.5px;color:#64748b;margin:16px 0 0;line-height:1.5;">
+        Se você não reconhece esta alteração, entre em contato imediatamente com o suporte da Benavera.
+      </p>
+    </div>
+  `;
+
+  return dispatchEmail({
+    to: opts.to,
+    recipientName: opts.userName,
+    recipientType: opts.recipientType,
+    recipientId: opts.userId,
+    category: 'CREDENTIAL',
+    template: 'password_changed_confirmation',
+    subject: '✅ Sua senha da Benavera foi alterada',
+    html: baseLayout(content, 'Confirmação de alteração de senha da sua conta Benavera.'),
+    metadata: { userId: opts.userId, changedVia: opts.changedVia },
   });
 }
