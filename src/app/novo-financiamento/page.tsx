@@ -501,6 +501,88 @@ export default function NovoFinanciamentoPage() {
               })}
             </div>
 
+            {/* Opções de parcelamento imediato (sem análise bancária) */}
+            <div style={{ marginBottom: '24px' }}>
+              <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '10px' }}>
+                Outras opções de parcelamento imediato (sem análise bancária)
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px' }}>
+                <button
+                  type="button"
+                  onClick={() => router.push('/boleto-parcelado')}
+                  style={{
+                    textAlign: 'left',
+                    background: '#fff',
+                    border: '2px solid #a7f3d0',
+                    borderRadius: '16px',
+                    padding: '22px',
+                    cursor: 'pointer',
+                    fontFamily: 'inherit',
+                    boxShadow: '0 2px 10px rgba(5, 150, 105, 0.06)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    gap: '12px',
+                  }}
+                >
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
+                      <span style={{ fontSize: '30px' }}>🧾</span>
+                      <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#065f46', background: '#ecfdf5', border: '1px solid #a7f3d0', padding: '3px 8px', borderRadius: '99px' }}>
+                        ⚡ Pode vender p/ receber adiantado
+                      </span>
+                    </div>
+                    <div style={{ fontSize: '17px', fontWeight: 800, color: '#1c1d4c', marginBottom: '6px' }}>
+                      Boleto Parcelado sem Garantia
+                    </div>
+                    <p style={{ margin: 0, fontSize: '13px', color: '#475569', lineHeight: 1.55 }}>
+                      Emita o carnê de boletos parcelados em até 24x direto para o paciente, sem garantia bancária — e venda os boletos em aberto para receber adiantado via PIX quando quiser.
+                    </p>
+                  </div>
+                  <div style={{ fontSize: '13.5px', fontWeight: 800, color: '#047857' }}>
+                    Emitir boleto parcelado →
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => router.push('/cartao-link')}
+                  style={{
+                    textAlign: 'left',
+                    background: '#fff',
+                    border: '2px solid #c7d2fe',
+                    borderRadius: '16px',
+                    padding: '22px',
+                    cursor: 'pointer',
+                    fontFamily: 'inherit',
+                    boxShadow: '0 2px 10px rgba(64, 64, 202, 0.06)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    gap: '12px',
+                  }}
+                >
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
+                      <span style={{ fontSize: '30px' }}>💳</span>
+                      <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#4338ca', background: '#eef2ff', border: '1px solid #c7d2fe', padding: '3px 8px', borderRadius: '99px' }}>
+                        100% líquido sem descontos
+                      </span>
+                    </div>
+                    <div style={{ fontSize: '17px', fontWeight: 800, color: '#1c1d4c', marginBottom: '6px' }}>
+                      Cartão Parcelado via Link
+                    </div>
+                    <p style={{ margin: 0, fontSize: '13px', color: '#475569', lineHeight: 1.55 }}>
+                      Envie um link seguro para o paciente parcelar no cartão de crédito com repasse das taxas ao pagador e valor integral para a clínica.
+                    </p>
+                  </div>
+                  <div style={{ fontSize: '13.5px', fontWeight: 800, color: '#4338ca' }}>
+                    Gerar link de cartão →
+                  </div>
+                </button>
+              </div>
+            </div>
+
             <div
               style={{
                 background: '#eef2ff',
