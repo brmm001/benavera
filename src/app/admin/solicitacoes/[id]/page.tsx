@@ -7,8 +7,11 @@ import KonsigaOperationalPanel from '@/components/partners/KonsigaOperationalPan
 import Stage2CreditForm from '@/components/financiamentos/Stage2CreditForm';
 import Stage2DocumentsPanel from '@/components/financiamentos/Stage2DocumentsPanel';
 import Stage2SummaryCard from '@/components/financiamentos/Stage2SummaryCard';
+import Stage2OfferBanner from '@/components/financiamentos/Stage2OfferBanner';
+import AdminStage2OfferEditor from '@/components/financiamentos/AdminStage2OfferEditor';
 import { getConsentVersionSummary, getCreditModalityInfo, getStageBadgeInfo } from '@/lib/financing-fields';
 import type { Stage2DocumentDTO } from '@/lib/stage2-documents';
+import type { Stage2CreditOffer } from '@/lib/stage2-offer';
 
 const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string }> = {
   SUBMITTED: { label: 'Enviada', color: '#7c3aed', bg: '#f5f3ff' },
@@ -66,6 +69,7 @@ export default function AdminSolicitacaoDetailPage() {
   const [hubQuoting, setHubQuoting] = useState(false);
   const [hubSummary, setHubSummary] = useState<Array<{ partner: string; status: string; ms: number; offers: number; motivo?: string }> | null>(null);
   const [showAdminStage2Editor, setShowAdminStage2Editor] = useState(false);
+  const [showStage2OfferEditor, setShowStage2OfferEditor] = useState(false);
   const [stage2Instruction, setStage2Instruction] = useState('');
   const [stage2ClientLink, setStage2ClientLink] = useState<{ url: string; whatsappUrl: string } | null>(null);
   const [stage2LinkLoading, setStage2LinkLoading] = useState(false);
@@ -140,7 +144,8 @@ export default function AdminSolicitacaoDetailPage() {
           approve_credit: 'Crédito aprovado com sucesso!',
           decline_credit: 'Crédito recusado com sucesso.',
           reopen_review: 'Solicitação reaberta para nova análise.',
-          request_stage2: 'Etapa 1 liberada! Etapa 2 (+ informações) solicitada à clínica.',
+          request_stage2: 'Etapa 1 liberada! Oferta e Etapa 2 disponíveis para a clínica e o cliente.',
+          update_stage2_offer: 'Total liberado e opções de parcelamento da Etapa 2 atualizados com sucesso!',
           set_internal_decision: payload.decision === 'REJECTED'
             ? 'Solicitação recusada e atualizada para Recusado.'
             : 'Decisão interna registrada com sucesso!',
@@ -187,6 +192,7 @@ export default function AdminSolicitacaoDetailPage() {
   }
 
   const app = data.application;
+  const stage2Offer: Stage2CreditOffer | null = data.stage2Offer || null;
   const proposals = data.proposals || [];
   const events = data.events || [];
   const attempts = data.attempts || [];
@@ -290,6 +296,16 @@ export default function AdminSolicitacaoDetailPage() {
               </div>
             </div>
           </div>
+
+          {/* Oferta pré-aprovada da Etapa 2 (Total Liberado + Opções de Parcelamento) */}
+          {stage2Offer && (
+            <Stage2OfferBanner
+              offer={stage2Offer}
+              valorTratamento={Number(app.valor_tratamento || 0)}
+              roleView="admin"
+              onEditOffer={!isFinalPaid ? () => setShowStage2OfferEditor(true) : undefined}
+            />
+          )}
 
           {/* Editor ou Ficha Completa da Etapa 2 */}
           {showAdminStage2Editor ? (
@@ -578,7 +594,7 @@ export default function AdminSolicitacaoDetailPage() {
             {/* Financiamento em 2 Etapas */}
             {!isFinalPaid && (
               <div style={{ marginBottom: '16px', padding: '16px', background: '#eef2ff', borderRadius: '10px', border: '1px solid #c7d2fe' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '6px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', gap: '6px' }}>
                   <p style={{ margin: 0, fontSize: '13px', fontWeight: '800', color: '#1e1b4b' }}>
                     Financiamento em 2 Etapas
                   </p>
@@ -587,25 +603,35 @@ export default function AdminSolicitacaoDetailPage() {
                   </span>
                 </div>
 
-                <input
-                  type="text"
-                  value={stage2Instruction}
-                  onChange={e => setStage2Instruction(e.target.value)}
-                  placeholder="Instrução p/ clínica na Etapa 2 (opcional)…"
-                  style={{ width: '100%', padding: '7px 9px', border: '1px solid #c7d2fe', borderRadius: '6px', fontSize: '12px', boxSizing: 'border-box', fontFamily: 'inherit', marginBottom: '8px', background: '#fff' }}
-                />
-
                 {stage2Status === 'NOT_REQUESTED' && (
                   <>
                     <p style={{ margin: '0 0 10px', fontSize: '12px', color: '#4338ca', lineHeight: 1.45 }}>
-                      Libere a Etapa 1 para pedir à clínica/cliente a Etapa 2 com ficha cadastral completa, dados profissionais/renda, dados bancários e envio de documentos.
+                      Informe o <strong>total liberado</strong> e as <strong>opções de parcelamento</strong> para já exibir na Etapa 2 junto com a ficha completa e documentos.
                     </p>
+                    <AdminStage2OfferEditor
+                      initialOffer={stage2Offer}
+                      defaultTotalLiberado={Number(app.valor_financiado || 0)}
+                      defaultEntrada={Number(app.entrada || 0)}
+                      stage2Status={stage2Status}
+                      stage2Instruction={stage2Instruction}
+                      onStage2InstructionChange={setStage2Instruction}
+                      busy={actionLoading}
+                      onReleaseStage2={async (offer, instr) => {
+                        await action('request_stage2', { note: instr || note, stage2Offer: offer });
+                        setShowStage2OfferEditor(false);
+                      }}
+                      onUpdateOfferOnly={async offer => {
+                        await action('update_stage2_offer', { stage2Offer: offer });
+                        setShowStage2OfferEditor(false);
+                      }}
+                    />
                     <button
+                      type="button"
                       onClick={() => action('request_stage2', { note: stage2Instruction || note })}
                       disabled={actionLoading}
-                      style={{ width: '100%', padding: '10px', background: '#4338ca', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: '700', fontFamily: 'inherit', marginBottom: '6px' }}
+                      style={{ width: '100%', padding: '7px 10px', marginTop: '8px', background: 'transparent', color: '#4338ca', border: '1px solid #c7d2fe', borderRadius: '8px', cursor: 'pointer', fontSize: '11.5px', fontWeight: '600', fontFamily: 'inherit', marginBottom: '6px' }}
                     >
-                      📋 Liberar Etapa 1 e pedir Etapa 2 (ficha + docs)
+                      Liberar Etapa 2 sem informar parcelas agora
                     </button>
                   </>
                 )}
@@ -613,16 +639,45 @@ export default function AdminSolicitacaoDetailPage() {
                 {stage2Status === 'PENDING' && (
                   <>
                     <p style={{ margin: '0 0 10px', fontSize: '12px', color: '#92400e', background: '#fffbeb', padding: '8px 10px', borderRadius: '8px', border: '1px solid #fcd34d', lineHeight: 1.45 }}>
-                      <strong>Aguardando clínica:</strong> a Etapa 2 está liberada no painel da clínica.
+                      <strong>Aguardando clínica/cliente:</strong> a Etapa 2 está liberada
+                      {stage2Offer ? ` com ${formatCurrency(stage2Offer.totalLiberado)} liberado (${stage2Offer.opcoesParcelamento.length} opções).` : '.'}
                       {app.stage2_requested_at ? ` Solicitada em ${formatDateTime(app.stage2_requested_at)}.` : ''}
                     </p>
+
                     <button
-                      onClick={() => action('request_stage2', { note: stage2Instruction || note })}
-                      disabled={actionLoading}
-                      style={{ width: '100%', padding: '8px 10px', background: '#fff', color: '#4338ca', border: '1px solid #a5b4fc', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: '700', fontFamily: 'inherit', marginBottom: '6px' }}
+                      type="button"
+                      onClick={() => setShowStage2OfferEditor(v => !v)}
+                      style={{ width: '100%', padding: '8px 10px', background: '#ecfdf5', color: '#047857', border: '1px solid #a7f3d0', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: '700', fontFamily: 'inherit', marginBottom: '8px' }}
                     >
-                      ↻ Reenviar aviso / atualizar instrução
+                      {showStage2OfferEditor
+                        ? 'Fechar editor de oferta'
+                        : stage2Offer
+                          ? '💰 Editar Total Liberado e Parcelas'
+                          : '💰 Definir Total Liberado e Parcelas'}
                     </button>
+
+                    {showStage2OfferEditor && (
+                      <div style={{ marginBottom: '10px', padding: '10px', background: '#f8fafc', borderRadius: '8px', border: '1px solid #c7d2fe' }}>
+                        <AdminStage2OfferEditor
+                          initialOffer={stage2Offer}
+                          defaultTotalLiberado={Number(app.valor_financiado || 0)}
+                          defaultEntrada={Number(app.entrada || 0)}
+                          stage2Status={stage2Status}
+                          stage2Instruction={stage2Instruction}
+                          onStage2InstructionChange={setStage2Instruction}
+                          busy={actionLoading}
+                          onReleaseStage2={async (offer, instr) => {
+                            await action('request_stage2', { note: instr || note, stage2Offer: offer });
+                            setShowStage2OfferEditor(false);
+                          }}
+                          onUpdateOfferOnly={async offer => {
+                            await action('update_stage2_offer', { stage2Offer: offer });
+                            setShowStage2OfferEditor(false);
+                          }}
+                        />
+                      </div>
+                    )}
+
                     <button
                       onClick={generateStage2ClientLink}
                       disabled={stage2LinkLoading}
@@ -666,7 +721,41 @@ export default function AdminSolicitacaoDetailPage() {
                     <p style={{ margin: '0 0 10px', fontSize: '12px', color: '#065f46', background: '#ecfdf5', padding: '8px 10px', borderRadius: '8px', border: '1px solid #a7f3d0', lineHeight: 1.45 }}>
                       ✓ Ficha completa da Etapa 2 recebida
                       {app.stage2_submitted_at ? ` em ${formatDateTime(app.stage2_submitted_at)}` : ''}.
+                      {stage2Offer?.selectedParcelas ? (
+                        <>
+                          <br />
+                          <strong>Parcela escolhida:</strong> {stage2Offer.selectedParcelas}x de {formatCurrency(stage2Offer.selectedValorParcela)}
+                        </>
+                      ) : null}
                     </p>
+                    <button
+                      type="button"
+                      onClick={() => setShowStage2OfferEditor(v => !v)}
+                      style={{ width: '100%', padding: '8px 10px', background: '#fff', color: '#047857', border: '1px solid #a7f3d0', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: '700', fontFamily: 'inherit', marginBottom: '6px' }}
+                    >
+                      {showStage2OfferEditor ? 'Fechar editor de oferta' : '💰 Editar Total Liberado / Parcelas'}
+                    </button>
+                    {showStage2OfferEditor && (
+                      <div style={{ marginBottom: '10px', padding: '10px', background: '#f8fafc', borderRadius: '8px', border: '1px solid #c7d2fe' }}>
+                        <AdminStage2OfferEditor
+                          initialOffer={stage2Offer}
+                          defaultTotalLiberado={Number(app.valor_financiado || 0)}
+                          defaultEntrada={Number(app.entrada || 0)}
+                          stage2Status={stage2Status}
+                          stage2Instruction={stage2Instruction}
+                          onStage2InstructionChange={setStage2Instruction}
+                          busy={actionLoading}
+                          onReleaseStage2={async (offer, instr) => {
+                            await action('request_stage2', { note: instr || note, stage2Offer: offer });
+                            setShowStage2OfferEditor(false);
+                          }}
+                          onUpdateOfferOnly={async offer => {
+                            await action('update_stage2_offer', { stage2Offer: offer });
+                            setShowStage2OfferEditor(false);
+                          }}
+                        />
+                      </div>
+                    )}
                     <button
                       onClick={() => action('request_stage2', { note: stage2Instruction || note })}
                       disabled={actionLoading}

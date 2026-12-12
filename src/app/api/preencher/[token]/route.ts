@@ -29,6 +29,10 @@ import {
   getStage2DocTypeLabel,
   normalizeStage2DocType,
 } from '@/lib/stage2-documents';
+import {
+  applyStage2OfferSelection,
+  resolveStage2OfferFromApp,
+} from '@/lib/stage2-offer';
 
 async function loadLinkContext(token: string) {
   const rows = await sql`
@@ -43,6 +47,7 @@ async function loadLinkContext(token: string) {
       a.stage2_status AS app_stage2_status,
       a.stage2_note AS app_stage2_note,
       a.stage2_data AS app_stage2_data,
+      a.stage2_offer AS app_stage2_offer,
       a.patient_id AS app_patient_id,
       a.categoria AS app_categoria,
       a.procedimento AS app_procedimento,
@@ -181,14 +186,23 @@ export async function GET(
     if (stage2Pending) {
       const firstName = String(row.patient_nome || row.client_hint_name || '').trim().split(/\s+/)[0] || '';
       const needsBorrowerFicha = !patientHasCompleteStage1(row);
-      const docRows = await sql`
-        SELECT d.id, d.nome, d.tipo, d.tamanho, d.mime_type, d.status, d.notas, d.uploaded_by, d.created_at,
-               u.name AS uploader_name, u.role::text AS uploader_role
-        FROM documents d
-        LEFT JOIN users u ON u.id = d.uploaded_by
-        WHERE d.application_id = ${String(row.application_id)}::uuid
-        ORDER BY d.created_at DESC
-      `;
+      const [docRows, proposalRows] = await Promise.all([
+        sql`
+          SELECT d.id, d.nome, d.tipo, d.tamanho, d.mime_type, d.status, d.notas, d.uploaded_by, d.created_at,
+                 u.name AS uploader_name, u.role::text AS uploader_role
+          FROM documents d
+          LEFT JOIN users u ON u.id = d.uploaded_by
+          WHERE d.application_id = ${String(row.application_id)}::uuid
+          ORDER BY d.created_at DESC
+        `,
+        sql`
+          SELECT valor_financiado, entrada, parcelas, valor_parcela, taxa_mensal, valor_total, selecionada, selecionada_at
+          FROM proposals
+          WHERE application_id = ${String(row.application_id)}::uuid AND ativa = true
+          ORDER BY parcelas ASC, created_at ASC
+        `,
+      ]);
+      const stage2Offer = resolveStage2OfferFromApp(row.app_stage2_offer, proposalRows);
       const existingDocuments = docRows.map((d: any) => {
         const uploader = deriveUploaderLabel(d);
         return {
@@ -217,6 +231,7 @@ export async function GET(
           valorFinanciado: Number(row.app_valor_financiado || 0),
           clientFirstName: firstName,
           stage2Note: row.app_stage2_note ? String(row.app_stage2_note) : (row.note ? String(row.note) : null),
+          stage2Offer,
           needsBorrowerFicha,
           borrowerPrefill: needsBorrowerFicha
             ? {
@@ -567,6 +582,27 @@ export async function POST(
         }
       }
 
+      const proposalRows = await sql`
+        SELECT valor_financiado, entrada, parcelas, valor_parcela, taxa_mensal, valor_total, selecionada, selecionada_at
+        FROM proposals
+        WHERE application_id = ${applicationId}::uuid AND ativa = true
+        ORDER BY parcelas ASC, created_at ASC
+      `;
+      const currentOffer = resolveStage2OfferFromApp(row.app_stage2_offer, proposalRows);
+      const updatedOffer = applyStage2OfferSelection(
+        currentOffer,
+        body.selectedParcelas ?? body.extras?.selectedParcelas
+      );
+      const updatedOfferJson = updatedOffer ? JSON.stringify(updatedOffer) : null;
+
+      if (updatedOffer?.selectedParcelas) {
+        mergedStage2Data = {
+          ...mergedStage2Data,
+          selectedParcelas: updatedOffer.selectedParcelas,
+          selectedValorParcela: updatedOffer.selectedValorParcela,
+        };
+      }
+
       const stage2Json = JSON.stringify(mergedStage2Data);
       const oldStatus = String(row.app_status || 'AWAITING_CLINIC');
 
@@ -577,6 +613,7 @@ export async function POST(
           stage2_status = 'SUBMITTED',
           stage2_submitted_at = NOW(),
           stage2_data = ${stage2Json}::jsonb,
+          stage2_offer = CASE WHEN ${updatedOfferJson !== null} THEN ${updatedOfferJson}::jsonb ELSE stage2_offer END,
           status = 'INTERNAL_REVIEW'::application_status,
           internal_decision = 'PENDING'::internal_decision,
           updated_at = NOW()
@@ -603,6 +640,8 @@ export async function POST(
           consentVersion: FINANCING_CONSENT_VERSION,
           dataQueryAuthorized: true,
           benaveraContactIfCreditAuthorized: true,
+          selectedParcelas: updatedOffer?.selectedParcelas ?? null,
+          selectedValorParcela: updatedOffer?.selectedValorParcela ?? null,
         },
       });
 

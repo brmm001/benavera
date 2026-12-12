@@ -47,6 +47,13 @@ import {
   STAGE2_DOCUMENT_TYPES,
 } from '../src/lib/stage2-documents';
 import { generateApplicationDocumentStorageKey } from '../src/lib/storage-adapter';
+import {
+  applyStage2OfferSelection,
+  computePriceInstallment,
+  generateDefaultInstallmentOptions,
+  normalizeStage2Offer,
+  resolveStage2OfferFromApp,
+} from '../src/lib/stage2-offer';
 
 function makeValidPayload(overrides: Record<string, unknown> = {}) {
   return {
@@ -378,5 +385,66 @@ describe('Etapa 1 Simplificada — Modalidade de Crédito e 5 Dados Básicos', (
     assert.ok(getConsentVersionSummary('v2.0').includes('Consulta de dados'));
     assert.ok(getConsentVersionSummary('v2.0').includes('Benavera'));
     assert.ok(getConsentVersionSummary('v1.0').includes('LGPD'));
+  });
+});
+
+describe('Oferta da Etapa 2 — Total Liberado e Opções de Parcelamento', () => {
+  it('calcula parcelas pela Tabela Price e gera tabela padrão ordenada', () => {
+    const semJuros = computePriceInstallment(1200, 0, 12);
+    assert.equal(semJuros, 100);
+
+    const comJuros = computePriceInstallment(10000, 2.49, 12);
+    assert.ok(comJuros > 950 && comJuros < 1000);
+
+    const tabela = generateDefaultInstallmentOptions(8500, 2.49, [24, 6, 12, 18, 12]);
+    assert.deepEqual(
+      tabela.map(o => o.parcelas),
+      [6, 12, 18, 24]
+    );
+    assert.equal(tabela[1].destaque, 'Mais escolhida');
+    assert.ok(tabela[0].valorTotal > 8500);
+  });
+
+  it('normaliza, deduplica e ordena oferta da Etapa 2 e aplica seleção de parcelamento', () => {
+    const bad = normalizeStage2Offer({ totalLiberado: 0, opcoesParcelamento: [] });
+    assert.equal(bad.ok, false);
+
+    const ok = normalizeStage2Offer({
+      totalLiberado: 'R$ 8.500,00',
+      entradaSugerida: '500,00',
+      observacao: '1ª parcela para 30 dias',
+      opcoesParcelamento: [
+        { parcelas: 24, valorParcela: '480,50', taxaMensal: '2,49' },
+        { parcelas: 12, valorParcela: '830,10', taxaMensal: 0.0249 },
+      ],
+    });
+    assert.equal(ok.ok, true);
+    if (ok.ok) {
+      assert.equal(ok.data.totalLiberado, 8500);
+      assert.equal(ok.data.entradaSugerida, 500);
+      assert.deepEqual(
+        ok.data.opcoesParcelamento.map(o => o.parcelas),
+        [12, 24]
+      );
+      assert.equal(ok.data.opcoesParcelamento[0].taxaMensal, 0.0249);
+      assert.equal(ok.data.opcoesParcelamento[1].taxaMensal, 0.0249);
+
+      const selected = applyStage2OfferSelection(ok.data, 24);
+      assert.equal(selected?.selectedParcelas, 24);
+      assert.equal(selected?.selectedValorParcela, 480.5);
+      assert.ok(selected?.selectedAt);
+    }
+  });
+
+  it('resolve oferta da Etapa 2 via stage2_offer ou faz fallback automático a partir de proposals ativas', () => {
+    const fallback = resolveStage2OfferFromApp(null, [
+      { valor_financiado: 6000, entrada: 0, parcelas: 12, valor_parcela: 590, taxa_mensal: 0.025, selecionada: false },
+      { valor_financiado: 6000, entrada: 0, parcelas: 24, valor_parcela: 345, taxa_mensal: 0.025, selecionada: true },
+    ]);
+    assert.ok(fallback);
+    assert.equal(fallback?.totalLiberado, 6000);
+    assert.equal(fallback?.opcoesParcelamento.length, 2);
+    assert.equal(fallback?.selectedParcelas, 24);
+    assert.equal(fallback?.selectedValorParcela, 345);
   });
 });

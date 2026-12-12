@@ -5,7 +5,9 @@
 import { useEffect, useState } from 'react';
 import BorrowerFieldsSection from './BorrowerFieldsSection';
 import Stage2DocumentsPanel from './Stage2DocumentsPanel';
+import Stage2OfferBanner from './Stage2OfferBanner';
 import type { Stage2DocumentDTO } from '@/lib/stage2-documents';
+import type { Stage2CreditOffer } from '@/lib/stage2-offer';
 import {
   VINCULO_OCUPACAO_OPTIONS,
   formatCep,
@@ -23,6 +25,7 @@ interface Stage2CreditFormProps {
   applicationId: string;
   initialApp: Record<string, any>;
   initialDocuments?: Stage2DocumentDTO[];
+  stage2Offer?: Stage2CreditOffer | null;
   stage2Note?: string | null;
   mode?: 'clinic' | 'admin';
   onSubmitted: () => void | Promise<void>;
@@ -132,6 +135,7 @@ export default function Stage2CreditForm({
   applicationId,
   initialApp,
   initialDocuments = [],
+  stage2Offer = null,
   stage2Note,
   mode = 'clinic',
   onSubmitted,
@@ -140,11 +144,19 @@ export default function Stage2CreditForm({
 }: Stage2CreditFormProps) {
   const [form, setForm] = useState<Stage2FinancingData>(() => buildInitialForm(initialApp));
   const [docs, setDocs] = useState<Stage2DocumentDTO[]>(initialDocuments);
+  const [selectedParcelas, setSelectedParcelas] = useState<number | null>(
+    () => stage2Offer?.selectedParcelas ?? null
+  );
   const [rendaStr, setRendaStr] = useState<string>(() => formatCurrencyInput(buildInitialForm(initialApp).rendaMensal));
 
   useEffect(() => {
     setDocs(initialDocuments);
   }, [initialDocuments]);
+  useEffect(() => {
+    if (stage2Offer?.selectedParcelas) {
+      setSelectedParcelas(prev => prev ?? stage2Offer.selectedParcelas ?? null);
+    }
+  }, [stage2Offer?.selectedParcelas]);
   const stage1AlreadyComplete = validateStage2FinancingPayload(buildInitialForm(initialApp)).ok;
   const [showBorrowerReview, setShowBorrowerReview] = useState<boolean>(mode === 'admin' || !stage1AlreadyComplete);
   const modalityInfo = getCreditModalityInfo(initialApp?.credit_modality);
@@ -193,7 +205,10 @@ export default function Stage2CreditForm({
       const res = await fetch(`/api/applications/${applicationId}/stage2`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(validation.data),
+        body: JSON.stringify({
+          ...validation.data,
+          ...(selectedParcelas ? { selectedParcelas } : {}),
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
@@ -263,7 +278,9 @@ export default function Stage2CreditForm({
             {mode === 'admin' ? 'Editar ficha completa, Etapa 2 e documentos' : 'Complete todos os dados e anexe os documentos'}
           </h2>
           <p style={{ margin: '4px 0 0', fontSize: '13px', color: '#64748b' }}>
-            Preencha a ficha cadastral completa (RG, endereço, referências), dados profissionais/renda, dados bancários e envie os documentos solicitados.
+            {stage2Offer
+              ? 'Confira o total liberado e as opções de parcelamento abaixo, preencha a ficha cadastral completa e anexe os documentos.'
+              : 'Preencha a ficha cadastral completa (RG, endereço, referências), dados profissionais/renda, dados bancários e envie os documentos solicitados.'}
           </p>
         </div>
         {onCancel && (
@@ -286,6 +303,18 @@ export default function Stage2CreditForm({
           </button>
         )}
       </div>
+
+      {/* Oferta pré-aprovada da Etapa 2 (Total Liberado + Opções de Parcelamento) */}
+      {stage2Offer && mode !== 'admin' && (
+        <Stage2OfferBanner
+          offer={stage2Offer}
+          valorTratamento={Number(initialApp?.valor_tratamento || 0)}
+          selectable={mode === 'clinic'}
+          selectedParcelas={selectedParcelas}
+          onSelectParcelas={setSelectedParcelas}
+          roleView={mode}
+        />
+      )}
 
       {/* Instrução da Benavera */}
       {stage2Note && (

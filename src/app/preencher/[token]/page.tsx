@@ -6,6 +6,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useParams } from 'next/navigation';
 import BorrowerFieldsSection from '@/components/financiamentos/BorrowerFieldsSection';
 import Stage2DocumentsPanel from '@/components/financiamentos/Stage2DocumentsPanel';
+import Stage2OfferBanner from '@/components/financiamentos/Stage2OfferBanner';
 import type { Stage2DocumentDTO } from '@/lib/stage2-documents';
 import {
   CORREIOS_BUSCA_CEP_URL,
@@ -116,6 +117,7 @@ export default function PreencherFinanciamentoPublicPage() {
   const [chavePix, setChavePix] = useState('');
   const [observacoesComplementares, setObservacoesComplementares] = useState('');
   const [stage2Docs, setStage2Docs] = useState<Stage2DocumentDTO[]>([]);
+  const [stage2SelectedParcelas, setStage2SelectedParcelas] = useState<number | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
@@ -137,6 +139,9 @@ export default function PreencherFinanciamentoPublicPage() {
       if (d.activeStage === 'STAGE2') {
         if (Array.isArray(d.existingDocuments)) {
           setStage2Docs(d.existingDocuments);
+        }
+        if (d.stage2Offer?.selectedParcelas) {
+          setStage2SelectedParcelas(Number(d.stage2Offer.selectedParcelas));
         }
         if (d.borrowerPrefill && typeof d.borrowerPrefill === 'object') {
           setBorrowerForm(prev => ({
@@ -333,6 +338,7 @@ export default function PreencherFinanciamentoPublicPage() {
         body: JSON.stringify({
           extras: extrasPayload,
           ...(linkData?.needsBorrowerFicha ? { borrower: borrowerForm } : {}),
+          ...(stage2SelectedParcelas ? { selectedParcelas: stage2SelectedParcelas } : {}),
           consentAccepted: true,
           contactIfCreditAuthorized: true,
         }),
@@ -880,7 +886,9 @@ export default function PreencherFinanciamentoPublicPage() {
             <div style={{ background: 'linear-gradient(135deg, #1c1d4c, #312e81)', color: '#fff', borderRadius: '16px', padding: '24px', marginBottom: '22px' }}>
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' }}>
                 <span style={{ display: 'inline-block', padding: '3px 10px', borderRadius: '20px', fontSize: '11px', fontWeight: 800, background: 'rgba(110,231,183,0.2)', color: '#6ee7b7' }}>
-                  ETAPA 2 DE 2 — FICHA COMPLETA + DOCUMENTOS
+                  {linkData.stage2Offer
+                    ? 'ETAPA 2 DE 2 — CRÉDITO LIBERADO + PARCELAMENTO + FICHA E DOCS'
+                    : 'ETAPA 2 DE 2 — FICHA COMPLETA + DOCUMENTOS'}
                 </span>
                 {getCreditModalityInfo(linkData.creditModality) && (
                   <span style={{ display: 'inline-block', padding: '3px 10px', borderRadius: '20px', fontSize: '11px', fontWeight: 800, background: 'rgba(255,255,255,0.16)', color: '#e0e7ff' }}>
@@ -890,13 +898,27 @@ export default function PreencherFinanciamentoPublicPage() {
                 )}
               </div>
               <h1 style={{ margin: '0 0 6px', fontSize: '22px', fontWeight: 800 }}>
-                {linkData.clientFirstName ? `Olá, ${linkData.clientFirstName}! ` : ''}Complete sua ficha e envie seus documentos
+                {linkData.clientFirstName ? `Olá, ${linkData.clientFirstName}! ` : ''}
+                {linkData.stage2Offer
+                  ? 'Confira seu crédito liberado, escolha o parcelamento e finalize sua ficha'
+                  : 'Complete sua ficha e envie seus documentos'}
               </h1>
               <p style={{ margin: 0, fontSize: '14px', color: 'rgba(255,255,255,0.82)', lineHeight: 1.5 }}>
                 Protocolo <strong style={{ fontFamily: 'monospace' }}>{linkData.protocol}</strong> · {linkData.clinicNome}
                 {linkData.valorFinanciado ? ` · A financiar: ${fmtBrl(linkData.valorFinanciado)}` : ''}
               </p>
             </div>
+
+            {linkData.stage2Offer && (
+              <Stage2OfferBanner
+                offer={linkData.stage2Offer}
+                valorTratamento={linkData.valorTratamento}
+                selectable
+                selectedParcelas={stage2SelectedParcelas}
+                onSelectParcelas={setStage2SelectedParcelas}
+                roleView="client"
+              />
+            )}
 
             {linkData.stage2Note && (
               <div style={{ background: '#fffbeb', border: '1px solid #fcd34d', borderRadius: '12px', padding: '14px 16px', marginBottom: '20px', fontSize: '13.5px', color: '#92400e' }}>

@@ -12,6 +12,12 @@ import {
   type CreditModality,
   type Stage2FinancingData,
 } from './financing-fields';
+import {
+  applyStage2OfferSelection,
+  normalizeStage2Offer,
+  resolveStage2OfferFromApp,
+  type Stage2CreditOffer,
+} from './stage2-offer';
 
 // ── State Machine ────────────────────────────────────────────────────────────
 // Define transições válidas de status
@@ -535,14 +541,15 @@ export async function reopenApplicationForReview(
   return { success: true };
 }
 
-// ── Liberar Etapa 1 e solicitar Etapa 2 (+ informações complementares) ───────
+// ── Liberar Etapa 1 e solicitar Etapa 2 (+ oferta pré-aprovada: total liberado e parcelas) ──
 export async function requestFinancingStage2(
   applicationId: string,
   actor: SessionPayload,
-  note?: string
-): Promise<{ success: boolean; error?: string }> {
+  note?: string,
+  rawStage2Offer?: unknown
+): Promise<{ success: boolean; error?: string; stage2Offer?: Stage2CreditOffer | null }> {
   const existingRows = await sql`
-    SELECT id, protocol, clinic_id, status, credit_stage, stage2_status
+    SELECT id, protocol, clinic_id, status, credit_stage, stage2_status, stage2_offer
     FROM applications
     WHERE id = ${applicationId}::uuid
     LIMIT 1
@@ -555,9 +562,24 @@ export async function requestFinancingStage2(
     return { success: false, error: 'Esta solicitação já foi paga/concluída.' };
   }
 
+  let validatedOffer: Stage2CreditOffer | null = null;
+  if (rawStage2Offer !== undefined && rawStage2Offer !== null) {
+    const check = normalizeStage2Offer(rawStage2Offer);
+    if (!check.ok) {
+      return { success: false, error: check.error };
+    }
+    validatedOffer = check.data;
+  }
+
+  const offerSummary = validatedOffer
+    ? ` Total pré-aprovado: ${new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(validatedOffer.totalLiberado)} (${validatedOffer.opcoesParcelamento.length} opção(ões) de parcelamento).`
+    : '';
+
   const trimmedNote =
     note?.trim() ||
-    'Etapa 1 liberada! Preencha a ficha cadastral completa, dados profissionais/renda, dados bancários e anexe os documentos solicitados na Etapa 2 para concluirmos a análise de crédito.';
+    `Etapa 1 liberada!${offerSummary} Confira o total liberado e as opções de parcelamento, preencha a ficha cadastral completa e anexe os documentos na Etapa 2 para concluirmos o financiamento.`;
+
+  const offerJson = validatedOffer ? JSON.stringify(validatedOffer) : null;
 
   await sql`
     UPDATE applications
@@ -567,6 +589,7 @@ export async function requestFinancingStage2(
       stage2_requested_at = NOW(),
       stage2_requested_by = ${actor.userId}::uuid,
       stage2_note = ${trimmedNote},
+      stage2_offer = CASE WHEN ${offerJson !== null} THEN ${offerJson}::jsonb ELSE stage2_offer END,
       status = 'AWAITING_CLINIC'::application_status,
       internal_decision = 'NEEDS_INFORMATION'::internal_decision,
       internal_decision_note = ${trimmedNote},
@@ -585,7 +608,12 @@ export async function requestFinancingStage2(
     event: 'STAGE2_REQUESTED',
     oldStatus,
     newStatus: 'AWAITING_CLINIC',
-    metadata: { creditStage: 2, note: trimmedNote },
+    metadata: {
+      creditStage: 2,
+      note: trimmedNote,
+      totalLiberado: validatedOffer?.totalLiberado ?? null,
+      opcoesCount: validatedOffer?.opcoesParcelamento.length ?? 0,
+    },
   });
 
   // Notificar usuários ativos da clínica no painel
@@ -599,7 +627,9 @@ export async function requestFinancingStage2(
           userId: String(u.id),
           clinicId: String(app.clinic_id),
           tipo: 'STAGE2_REQUESTED',
-          titulo: `Etapa 2 liberada — ${String(app.protocol)}`,
+          titulo: validatedOffer
+            ? `Etapa 2 + crédito liberado — ${String(app.protocol)}`
+            : `Etapa 2 liberada — ${String(app.protocol)}`,
           mensagem: trimmedNote,
           link: `/financiamentos/${applicationId}`,
         })
@@ -609,7 +639,55 @@ export async function requestFinancingStage2(
     console.error('[Stage2 Request Notification]', err);
   }
 
-  return { success: true };
+  return {
+    success: true,
+    stage2Offer: validatedOffer ?? resolveStage2OfferFromApp(app.stage2_offer, null),
+  };
+}
+
+// ── Atualizar oferta pré-aprovada da Etapa 2 (total liberado + opções de parcelamento) ──
+export async function updateFinancingStage2Offer(
+  applicationId: string,
+  actor: SessionPayload,
+  rawStage2Offer: unknown
+): Promise<{ success: boolean; error?: string; stage2Offer?: Stage2CreditOffer }> {
+  const existingRows = await sql`
+    SELECT id, protocol, status, stage2_offer
+    FROM applications
+    WHERE id = ${applicationId}::uuid
+    LIMIT 1
+  `;
+  const app = existingRows[0];
+  if (!app) return { success: false, error: 'Solicitação não encontrada.' };
+
+  const check = normalizeStage2Offer(rawStage2Offer);
+  if (!check.ok) {
+    return { success: false, error: check.error };
+  }
+  const offer = check.data;
+  const offerJson = JSON.stringify(offer);
+
+  await sql`
+    UPDATE applications
+    SET
+      stage2_offer = ${offerJson}::jsonb,
+      updated_at = NOW()
+    WHERE id = ${applicationId}::uuid
+  `;
+
+  await logEvent({
+    applicationId,
+    actorType: 'USER',
+    actorId: actor.userId,
+    actorName: actor.name,
+    event: 'STAGE2_OFFER_UPDATED',
+    metadata: {
+      totalLiberado: offer.totalLiberado,
+      opcoesCount: offer.opcoesParcelamento.length,
+    },
+  });
+
+  return { success: true, stage2Offer: offer };
 }
 
 // ── Enviar dados completos da Etapa 2 (clínica ou admin) ─────────────────────
@@ -625,7 +703,7 @@ export async function submitFinancingStage2(
   stage2Data?: Stage2FinancingData;
 }> {
   const existingRows = await sql`
-    SELECT id, protocol, clinic_id, patient_id, status, credit_stage, stage2_status
+    SELECT id, protocol, clinic_id, patient_id, status, credit_stage, stage2_status, stage2_offer
     FROM applications
     WHERE id = ${applicationId}::uuid
     LIMIT 1
@@ -671,7 +749,24 @@ export async function submitFinancingStage2(
 
   const d = validation.data;
   const referenciasJson = JSON.stringify(d.referencias);
-  const stage2Json = JSON.stringify(d);
+
+  // Atualizar escolha da opção de parcelamento na oferta da Etapa 2, se informada
+  const rawInputObj = (rawPayload && typeof rawPayload === 'object' ? rawPayload : {}) as Record<string, unknown>;
+  const currentOffer = resolveStage2OfferFromApp(app.stage2_offer, null);
+  const updatedOffer = applyStage2OfferSelection(
+    currentOffer,
+    rawInputObj.selectedParcelas ?? rawInputObj.selected_parcelas
+  );
+  const updatedOfferJson = updatedOffer ? JSON.stringify(updatedOffer) : null;
+  const stage2Json = JSON.stringify({
+    ...d,
+    ...(updatedOffer?.selectedParcelas
+      ? {
+          selectedParcelas: updatedOffer.selectedParcelas,
+          selectedValorParcela: updatedOffer.selectedValorParcela,
+        }
+      : {}),
+  });
 
   // Atualizar cadastro completo do paciente/titular + informações complementares (renda, profissão, vínculo)
   if (app.patient_id) {
@@ -724,6 +819,7 @@ export async function submitFinancingStage2(
       stage2_status = ${nextStage2Status},
       stage2_submitted_at = NOW(),
       stage2_data = ${stage2Json}::jsonb,
+      stage2_offer = CASE WHEN ${updatedOfferJson !== null} THEN ${updatedOfferJson}::jsonb ELSE stage2_offer END,
       status = ${nextStatus}::application_status,
       internal_decision = CASE WHEN ${moveBackToReview} THEN 'PENDING'::internal_decision ELSE internal_decision END,
       updated_at = NOW()
@@ -743,6 +839,8 @@ export async function submitFinancingStage2(
       referenciasCount: d.referencias.length,
       rgOrgaoEmissor: d.rgOrgaoEmissor,
       rgEstado: d.rgEstado,
+      selectedParcelas: updatedOffer?.selectedParcelas ?? null,
+      selectedValorParcela: updatedOffer?.selectedValorParcela ?? null,
     },
   });
 

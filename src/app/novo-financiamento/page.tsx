@@ -514,7 +514,7 @@ export default function NovoFinanciamentoPage() {
             >
               <strong>Como funciona agora (2 etapas rápidas):</strong> na <strong>Etapa 1</strong> você informa a modalidade,
               CPF, nome, data de aniversário, telefone, e-mail e endereço do paciente + valor do tratamento. Quando a análise liberar a{' '}
-              <strong>Etapa 2</strong>, abrimos a ficha completa (RG, referências, renda e dados bancários) junto com o envio de documentos.
+              <strong>Etapa 2</strong>, já exibimos o <strong>total liberado e as opções de parcelamento</strong> junto com a ficha completa (RG, referências, renda e dados bancários) e o envio de documentos.
             </div>
           </div>
         )}

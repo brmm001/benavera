@@ -9,6 +9,7 @@ import {
   declineCreditDirectly,
   reopenApplicationForReview,
   requestFinancingStage2,
+  updateFinancingStage2Offer,
   submitToPartner,
   recordPartnerResponse,
   createProposal,
@@ -79,13 +80,23 @@ export async function POST(
         return NextResponse.json(result, { status: result.success ? 200 : 400 });
       }
 
-      // ── Liberar Etapa 1 e solicitar Etapa 2 (+ informações) ───────────────
+      // ── Liberar Etapa 1 e solicitar Etapa 2 (+ oferta pré-aprovada) ───────
       case 'request_stage2': {
         if (!hasPermission(session.role, 'APPROVE_REJECT_INTERNAL')) {
           return NextResponse.json({ error: 'Sem permissão.' }, { status: 403 });
         }
-        const { note } = body as { note?: string };
-        const result = await requestFinancingStage2(id, session, note);
+        const { note, stage2Offer } = body as { note?: string; stage2Offer?: unknown };
+        const result = await requestFinancingStage2(id, session, note, stage2Offer);
+        return NextResponse.json(result, { status: result.success ? 200 : 400 });
+      }
+
+      // ── Atualizar oferta pré-aprovada da Etapa 2 (total liberado + parcelas)
+      case 'update_stage2_offer': {
+        if (!hasPermission(session.role, 'APPROVE_REJECT_INTERNAL')) {
+          return NextResponse.json({ error: 'Sem permissão.' }, { status: 403 });
+        }
+        const { stage2Offer } = body as { stage2Offer?: unknown };
+        const result = await updateFinancingStage2Offer(id, session, stage2Offer);
         return NextResponse.json(result, { status: result.success ? 200 : 400 });
       }
 

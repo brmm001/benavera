@@ -8,6 +8,7 @@ import {
   getStage2DocTypeLabel,
   normalizeStage2DocType,
 } from '@/lib/stage2-documents';
+import { resolveStage2OfferFromApp } from '@/lib/stage2-offer';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -197,9 +198,12 @@ export async function GET(
       };
     });
 
+    const resolvedStage2Offer = resolveStage2OfferFromApp(app.stage2_offer, safeProposals);
+
     return NextResponse.json(
       {
         application: app,
+        stage2Offer: resolvedStage2Offer,
         proposals: safeProposals,
         events: safeEvents,
         attempts: safeAttempts,

@@ -6,8 +6,10 @@ import { useParams, useRouter } from 'next/navigation';
 import Stage2CreditForm from '@/components/financiamentos/Stage2CreditForm';
 import Stage2DocumentsPanel from '@/components/financiamentos/Stage2DocumentsPanel';
 import Stage2SummaryCard from '@/components/financiamentos/Stage2SummaryCard';
+import Stage2OfferBanner from '@/components/financiamentos/Stage2OfferBanner';
 import { getCreditModalityInfo, getStageBadgeInfo } from '@/lib/financing-fields';
 import type { Stage2DocumentDTO } from '@/lib/stage2-documents';
+import type { Stage2CreditOffer } from '@/lib/stage2-offer';
 
 const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string }> = {
   SUBMITTED: { label: 'Enviado', color: '#d97706', bg: '#fffbeb' },
@@ -174,6 +176,7 @@ export default function FinanciamentoDetailPage() {
   }
 
   const app = data.application;
+  const stage2Offer: Stage2CreditOffer | null = data.stage2Offer || null;
   const proposals = data.proposals || [];
   const events = data.events || [];
   const documents: Stage2DocumentDTO[] = Array.isArray(data.documents) ? data.documents : [];
@@ -339,6 +342,7 @@ export default function FinanciamentoDetailPage() {
             applicationId={String(id)}
             initialApp={app}
             initialDocuments={documents}
+            stage2Offer={stage2Offer}
             stage2Note={app.stage2_note}
             mode="clinic"
             onDocumentsChange={nextDocs => setData((prev: any) => (prev ? { ...prev, documents: nextDocs } : prev))}
@@ -347,14 +351,23 @@ export default function FinanciamentoDetailPage() {
         </>
       )}
 
+      {/* Oferta pré-aprovada da Etapa 2 visível após envio/aprovação da Etapa 2 */}
+      {stage2Offer && (stage2Status !== 'PENDING' || isClosed) && (
+        <Stage2OfferBanner
+          offer={stage2Offer}
+          valorTratamento={Number(app.valor_tratamento || 0)}
+          roleView="clinic"
+        />
+      )}
+
       {/* Aviso quando ainda está na Etapa 1 aguardando liberação */}
       {stage2Status === 'NOT_REQUESTED' && !isClosed && (
         <div style={{
           background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '12px',
           padding: '14px 18px', marginBottom: '20px', fontSize: '13.5px', color: '#334155',
         }}>
-          <strong>Etapa 1 em análise:</strong> assim que a Benavera liberar a Etapa 1, o formulário da{' '}
-          <strong>Etapa 2 (ficha completa + documentos)</strong> aparecerá automaticamente aqui para preenchimento (ou envio por link ao cliente).
+          <strong>Etapa 1 em análise:</strong> assim que a Benavera liberar a Etapa 1, o <strong>total liberado</strong>, as{' '}
+          <strong>opções de parcelamento</strong> e o formulário da <strong>Etapa 2 (ficha completa + documentos)</strong> aparecerão automaticamente aqui para preenchimento (ou envio por link ao cliente).
         </div>
       )}
 
