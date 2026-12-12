@@ -135,6 +135,7 @@ export function ClinicSidebar({
       ? []
       : [
           { href: '/financiamentos', label: 'Financiamentos', icon: FileText },
+          { href: '/cartao-link', label: 'Cartão via Link', icon: CreditCard },
           { href: '/repasses', label: 'Repasses', icon: Wallet },
         ],
     pacientes_orcamentos: [{ href: '/pacientes', label: 'Pacientes', icon: Heart }],
@@ -157,6 +158,13 @@ export function ClinicSidebar({
         label: m.name,
         icon: IconComp,
         moduleId: m.id,
+      });
+    }
+    if (!grouped.financiamentos.some((i) => i.href === '/cartao-link')) {
+      grouped.financiamentos.push({
+        href: '/cartao-link',
+        label: 'Cartão via Link',
+        icon: CreditCard,
       });
     }
   }

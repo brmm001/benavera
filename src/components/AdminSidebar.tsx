@@ -8,6 +8,7 @@ const NAV_ITEMS = [
   { href: '/admin', label: 'Visão geral', icon: '⊞', exact: true },
   { href: '/admin/fila', label: 'Fila operacional', icon: '◉' },
   { href: '/admin/solicitacoes', label: 'Solicitações', icon: '📄' },
+  { href: '/admin/cartao-links', label: 'Cartão via Link', icon: '💳' },
   { href: '/admin/clinicas', label: 'Clínicas', icon: '🏥' },
   { href: '/admin/planos', label: 'Planos & Módulos', icon: '⚡' },
   { href: '/admin/credenciamentos', label: 'Credenciamentos', icon: '🪪' },

@@ -18,6 +18,7 @@ const PROTECTED_PREFIXES = [
   '/dashboard',
   '/novo-financiamento',
   '/financiamentos',
+  '/cartao-link',
   '/pacientes',
   '/repasses',
   '/equipe',
@@ -28,6 +29,7 @@ const PROTECTED_PREFIXES = [
   '/admin',
   '/api/admin',
   '/api/applications',
+  '/api/card-links',
   '/api/dashboard',
   '/api/patients',
   '/api/payouts',
@@ -154,6 +156,8 @@ async function handle(request: NextRequest) {
     pathname.startsWith('/api/partners/') ||
     pathname === '/api/applications' ||
     pathname.startsWith('/api/applications/') ||
+    pathname === '/api/card-links' ||
+    pathname.startsWith('/api/card-links/') ||
     pathname === '/api/payouts' ||
     pathname.startsWith('/api/payouts/');
 
@@ -215,6 +219,7 @@ async function handle(request: NextRequest) {
       pathname.startsWith('/dashboard') ||
       pathname.startsWith('/novo-financiamento') ||
       pathname.startsWith('/financiamentos') ||
+      pathname.startsWith('/cartao-link') ||
       pathname.startsWith('/pacientes') ||
       pathname.startsWith('/repasses') ||
       pathname.startsWith('/equipe') ||
