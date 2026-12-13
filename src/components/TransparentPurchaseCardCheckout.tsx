@@ -5,7 +5,7 @@
 // e nunca desmonta o formulário em avisos não-críticos durante a digitação.
 
 import { useEffect, useId, useRef, useState } from 'react';
-import { Lock, AlertTriangle, ShieldCheck, RefreshCw, ExternalLink } from 'lucide-react';
+import { AlertTriangle, RefreshCw, ExternalLink } from 'lucide-react';
 
 interface MpBrickController {
   unmount?: () => void;
@@ -178,7 +178,7 @@ export function TransparentPurchaseCardCheckout({
                 },
               },
               texts: {
-                formSubmit: 'Finalizar pagamento seguro',
+                formSubmit: 'Pagar agora',
               },
             },
           },
@@ -268,30 +268,6 @@ export function TransparentPurchaseCardCheckout({
 
   return (
     <div>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '10px',
-          flexWrap: 'wrap',
-          padding: '10px 14px',
-          borderRadius: '12px',
-          background: 'linear-gradient(135deg, #f0fdf4, #ecfdf5)',
-          border: '1px solid #bbf7d0',
-          marginBottom: '16px',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', fontWeight: 700, color: '#065f46' }}>
-          <Lock size={14} style={{ flexShrink: 0 }} />
-          <span>Dados protegidos direto pelo Mercado Pago (PCI-DSS Nível 1)</span>
-        </div>
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11px', fontWeight: 800, color: '#047857' }}>
-          <ShieldCheck size={14} />
-          Tokenização 256-bit
-        </div>
-      </div>
-
       {criticalError && (
         <div
           style={{
@@ -358,7 +334,7 @@ export function TransparentPurchaseCardCheckout({
       {!ready && !criticalError && (
         <div
           style={{
-            padding: '28px 20px',
+            padding: '24px 18px',
             borderRadius: '14px',
             background: '#f8fafc',
             border: '1px dashed #cbd5e1',
@@ -366,11 +342,8 @@ export function TransparentPurchaseCardCheckout({
             marginBottom: '12px',
           }}
         >
-          <div style={{ fontSize: '13.5px', fontWeight: 700, color: '#334155', marginBottom: '6px' }}>
-            Preparando checkout seguro do cartão…
-          </div>
-          <div style={{ fontSize: '12px', color: '#64748b' }}>
-            Carregando parcelas e criptografia bancária oficial do Mercado Pago.
+          <div style={{ fontSize: '13.5px', fontWeight: 700, color: '#334155' }}>
+            Carregando formulário do cartão…
           </div>
         </div>
       )}
@@ -439,18 +412,6 @@ export function TransparentPurchaseCardCheckout({
               </a>
             )}
           </div>
-        </div>
-      )}
-
-      {fallbackCheckoutUrl && !binWarning && ready && (
-        <div style={{ marginTop: '14px', textAlign: 'center', fontSize: '12px', color: '#64748b' }}>
-          Prefere usar outro meio ou sua conta Mercado Pago?{' '}
-          <a
-            href={fallbackCheckoutUrl}
-            style={{ color: '#4338ca', fontWeight: 700, textDecoration: 'underline' }}
-          >
-            Abrir checkout completo do Mercado Pago ↗
-          </a>
         </div>
       )}
     </div>

@@ -8,9 +8,6 @@ import {
   CheckCircle2,
   CreditCard,
   QrCode,
-  ShieldCheck,
-  Lock,
-  Sparkles,
   Copy,
   Check,
   RefreshCw,
@@ -18,8 +15,6 @@ import {
   Clock,
   Printer,
   ArrowRight,
-  Zap,
-  Building2,
 } from 'lucide-react';
 import {
   TransparentPurchaseCardCheckout,
@@ -336,8 +331,6 @@ function PagarCheckoutContent() {
   const netAmountNum = Number(data.netAmount || 0);
   const grossAmountNum = Number(data.grossAmount || netAmountNum);
   const pixAmountNum = Number(data.pixAmount || netAmountNum);
-  const cardProcessingFee = Math.max(0, Number((grossAmountNum - netAmountNum).toFixed(2)));
-  const pixProcessingFee = Math.max(0, Number((pixAmountNum - netAmountNum).toFixed(2)));
   const pixSavings = Math.max(0, Number((grossAmountNum - pixAmountNum).toFixed(2)));
 
   // Prioriza tabela REAL do Mercado Pago (valores idênticos ao seletor do cartão à esquerda)
@@ -497,24 +490,6 @@ function PagarCheckoutContent() {
                 </React.Fragment>
               );
             })}
-          </div>
-
-          <div
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '6px 12px',
-              borderRadius: '99px',
-              background: '#ecfdf5',
-              border: '1px solid #a7f3d0',
-              color: '#065f46',
-              fontSize: '12px',
-              fontWeight: 700,
-            }}
-          >
-            <Lock size={13} />
-            Compra Protegida SSL
           </div>
         </div>
       </header>
@@ -693,31 +668,13 @@ function PagarCheckoutContent() {
               ) : (
                 <>
                   <div style={{ marginBottom: '20px' }}>
-                    <span
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '5px',
-                        padding: '4px 10px',
-                        borderRadius: '99px',
-                        background: '#eef2ff',
-                        color: '#4338ca',
-                        fontSize: '11px',
-                        fontWeight: 800,
-                        letterSpacing: '0.03em',
-                        marginBottom: '8px',
-                      }}
-                    >
-                      <Sparkles size={12} />
-                      CHECKOUT TRANSPARENTE · APROVAÇÃO IMEDIATA
-                    </span>
                     <h1 style={{ margin: '0 0 4px', fontSize: '23px', fontWeight: 900, color: '#0f172a', letterSpacing: '-0.02em' }}>
                       {data.patientFirstName
-                        ? `Olá, ${data.patientFirstName}! Escolha como pagar`
-                        : 'Escolha sua forma de pagamento'}
+                        ? `Olá, ${data.patientFirstName}! Finalize seu pagamento`
+                        : 'Finalize seu pagamento'}
                     </h1>
                     <p style={{ margin: 0, fontSize: '13.5px', color: '#64748b' }}>
-                      Conclua sua compra aqui mesmo, sem redirecionamentos e com confirmação em tempo real.
+                      Escolha a forma de pagamento de sua preferência.
                     </p>
                   </div>
 
@@ -1300,15 +1257,11 @@ function PagarCheckoutContent() {
                       {getInitials(data.clinicNome)}
                     </div>
                     <div style={{ minWidth: 0 }}>
-                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '10.5px', fontWeight: 800, color: '#a5f3fc', marginBottom: '2px' }}>
-                        <Building2 size={11} />
-                        CLÍNICA VERIFICADA BENAVERA
-                      </div>
-                      <div style={{ fontSize: '16px', fontWeight: 800, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      <div style={{ fontSize: '17px', fontWeight: 800, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {data.clinicNome}
                       </div>
                       {data.clinicCidade && (
-                        <div style={{ fontSize: '12px', color: 'rgba(255,255,255,0.75)' }}>
+                        <div style={{ fontSize: '12.5px', color: 'rgba(255,255,255,0.78)', marginTop: '2px' }}>
                           {data.clinicCidade}
                           {data.clinicEstado ? ` / ${data.clinicEstado}` : ''}
                         </div>
@@ -1326,43 +1279,26 @@ function PagarCheckoutContent() {
                     {data.descricao}
                   </div>
 
-                  <div style={{ display: 'grid', gap: '9px', padding: '14px 0', borderTop: '1px solid #f1f5f9', borderBottom: '1px solid #f1f5f9', fontSize: '13.5px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}>
-                      <span>Valor do tratamento</span>
-                      <strong style={{ color: '#0f172a' }}>{fmtBrl(netAmountNum)}</strong>
-                    </div>
-
+                  <div style={{ display: 'grid', gap: '10px', paddingTop: '14px', borderTop: '1px solid #f1f5f9', fontSize: '13.5px' }}>
                     {payTab === 'PIX' && data.transparentPixEnabled ? (
                       <>
-                        {pixProcessingFee > 0 && (
-                          <div style={{ display: 'flex', justifyContent: 'space-between', color: '#64748b', fontSize: '12.5px' }}>
-                            <span>Taxa operacional PIX</span>
-                            <span>+ {fmtBrl(pixProcessingFee)}</span>
-                          </div>
-                        )}
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', paddingTop: '8px', borderTop: '1px dashed #e2e8f0' }}>
-                          <span style={{ fontWeight: 800, color: '#0f172a' }}>Total à vista no PIX</span>
-                          <span style={{ fontSize: '24px', fontWeight: 900, color: '#047857' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+                          <span style={{ fontWeight: 700, color: '#475569' }}>Total no PIX</span>
+                          <span style={{ fontSize: '25px', fontWeight: 900, color: '#047857' }}>
                             {fmtBrl(pixAmountNum)}
                           </span>
                         </div>
                         {pixSavings >= 1 && (
-                          <div style={{ textAlign: 'right', fontSize: '12px', color: '#047857', fontWeight: 700, marginTop: '-2px' }}>
-                            Economia de {fmtBrl(pixSavings)} em relação ao cartão à vista
+                          <div style={{ textAlign: 'right', fontSize: '12px', color: '#047857', fontWeight: 700, marginTop: '-4px' }}>
+                            Desconto à vista no PIX
                           </div>
                         )}
                       </>
                     ) : (
                       <>
-                        {cardProcessingFee > 0 && (
-                          <div style={{ display: 'flex', justifyContent: 'space-between', color: '#64748b', fontSize: '12.5px' }}>
-                            <span>Taxa de processamento (cartão)</span>
-                            <span>+ {fmtBrl(cardProcessingFee)}</span>
-                          </div>
-                        )}
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', paddingTop: '8px', borderTop: '1px dashed #e2e8f0' }}>
-                          <span style={{ fontWeight: 800, color: '#0f172a' }}>À vista no cartão (1x)</span>
-                          <span style={{ fontSize: '23px', fontWeight: 900, color: '#1c1d4c' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+                          <span style={{ fontWeight: 700, color: '#475569' }}>Total (1x no cartão)</span>
+                          <span style={{ fontSize: '24px', fontWeight: 900, color: '#1c1d4c' }}>
                             {fmtBrl(grossAmountNum)}
                           </span>
                         </div>
@@ -1370,27 +1306,23 @@ function PagarCheckoutContent() {
                           <div
                             style={{
                               marginTop: '4px',
-                              padding: '10px 12px',
-                              borderRadius: '11px',
+                              padding: '12px 14px',
+                              borderRadius: '12px',
                               background: '#eef2ff',
                               border: '1px solid #c7d2fe',
                             }}
                           >
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px' }}>
-                              <span style={{ fontSize: '12px', fontWeight: 700, color: '#3730a3' }}>
-                                Parcelado em até {maxInstOption.parcelas}x
+                              <span style={{ fontSize: '12.5px', fontWeight: 700, color: '#3730a3' }}>
+                                ou em até {maxInstOption.parcelas}x
                               </span>
-                              <span style={{ fontSize: '15px', fontWeight: 900, color: '#312e81' }}>
+                              <span style={{ fontSize: '16px', fontWeight: 900, color: '#312e81' }}>
                                 {isExactMpTable ? '' : '~'}
                                 {fmtBrl(maxInstOption.valorParcela)}/mês
                               </span>
                             </div>
-                            <div style={{ fontSize: '11.5px', color: '#4338ca', marginTop: '3px', display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
-                              <span>Total em {maxInstOption.parcelas}x (com juros do cartão)</span>
-                              <strong>{fmtBrl(maxInstOption.valorTotal)}</strong>
-                            </div>
                             {quickInstOptions.length > 1 && (
-                              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px', paddingTop: '8px', borderTop: '1px dashed #c7d2fe' }}>
+                              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '10px', paddingTop: '8px', borderTop: '1px dashed #c7d2fe' }}>
                                 {quickInstOptions.map((o) => (
                                   <span
                                     key={o.parcelas}
@@ -1400,7 +1332,7 @@ function PagarCheckoutContent() {
                                       color: '#3730a3',
                                       background: '#fff',
                                       border: '1px solid #c7d2fe',
-                                      padding: '2px 7px',
+                                      padding: '3px 8px',
                                       borderRadius: '6px',
                                     }}
                                   >
@@ -1414,22 +1346,6 @@ function PagarCheckoutContent() {
                       </>
                     )}
                   </div>
-
-                  {/* Selos de Confiança */}
-                  <div style={{ marginTop: '16px', display: 'grid', gap: '10px', fontSize: '12.5px', color: '#475569' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <ShieldCheck size={16} color="#059669" style={{ flexShrink: 0 }} />
-                      <span>Criptografia bancária PCI-DSS via <strong>{data.providerLabel}</strong></span>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <Zap size={16} color="#4338ca" style={{ flexShrink: 0 }} />
-                      <span>Aprovação e aviso imediato para a clínica</span>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <CheckCircle2 size={16} color="#059669" style={{ flexShrink: 0 }} />
-                      <span>Comprovante digital instantâneo na tela</span>
-                    </div>
-                  </div>
                 </div>
               </div>
             </aside>
@@ -1440,15 +1356,12 @@ function PagarCheckoutContent() {
           className="no-print"
           style={{
             textAlign: 'center',
-            marginTop: '32px',
+            marginTop: '30px',
             fontSize: '12px',
             color: '#94a3b8',
-            lineHeight: 1.6,
           }}
         >
-          Processamento seguro <strong>{data.providerLabel}</strong> · <strong>Benavera Soluções Financeiras</strong>
-          <br />
-          Seus dados de cartão são criptografados ponta a ponta e nunca ficam armazenados na Benavera.
+          Benavera
         </footer>
       </main>
     </div>
