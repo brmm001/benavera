@@ -3,7 +3,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { sql } from '@/lib/benavera-db';
-import { isMercadoPagoConfigured } from '@/lib/mercadopago';
+import { getMercadoPagoApiBase, isMercadoPagoConfigured } from '@/lib/mercadopago';
 import {
   calculatePixTransparentAmount,
   getCardLinkProviderMeta,
@@ -15,6 +15,57 @@ import {
   resolveEffectiveMpPublicKey,
   syncCardPaymentLinkById,
 } from '@/lib/card-links/service';
+
+interface RealInstallmentOption {
+  parcelas: number;
+  valorParcela: number;
+  valorTotal: number;
+}
+
+async function fetchRealMpInstallments(params: {
+  publicKey: string;
+  amount: number;
+  maxInstallments: number;
+}): Promise<RealInstallmentOption[] | null> {
+  if (!params.publicKey || !Number.isFinite(params.amount) || params.amount <= 0) return null;
+  try {
+    const url = `${getMercadoPagoApiBase()}/v1/payment_methods/installments?public_key=${encodeURIComponent(
+      params.publicKey
+    )}&amount=${encodeURIComponent(params.amount.toFixed(2))}&payment_method_id=visa`;
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(4000),
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => null)) as Array<{
+      payer_costs?: Array<{
+        installments?: number;
+        installment_amount?: number;
+        total_amount?: number;
+      }>;
+    }> | null;
+    const costs = Array.isArray(data) && data[0]?.payer_costs ? data[0].payer_costs : null;
+    if (!costs || costs.length === 0) return null;
+
+    const mapped: RealInstallmentOption[] = [];
+    for (const c of costs) {
+      const parcelas = Number(c.installments || 0);
+      const valorParcela = Number(c.installment_amount || 0);
+      const valorTotal = Number(c.total_amount || 0);
+      if (parcelas >= 1 && parcelas <= params.maxInstallments && valorParcela > 0) {
+        mapped.push({
+          parcelas,
+          valorParcela: Math.round((valorParcela + Number.EPSILON) * 100) / 100,
+          valorTotal: Math.round((valorTotal + Number.EPSILON) * 100) / 100,
+        });
+      }
+    }
+    return mapped.length > 0 ? mapped : null;
+  } catch {
+    return null;
+  }
+}
 
 export async function GET(
   request: NextRequest,
@@ -76,6 +127,17 @@ export async function GET(
       benaveraTakeRatePercent: Number(meta.benaveraTakeRateUsed ?? settings.benavera_take_rate_percent ?? 0),
     });
 
+    const maxInstallments = Number(row.max_installments || 18);
+    const grossAmount = Number(row.gross_amount || 0);
+    const realInstallments =
+      isPendingActive && mpReady && mpPublicKey
+        ? await fetchRealMpInstallments({
+            publicKey: mpPublicKey,
+            amount: grossAmount || Number(row.net_amount || 0),
+            maxInstallments,
+          })
+        : null;
+
     // Recupera PIX transparente já emitido se ainda estiver dentro da validade
     let activePix: {
       qrCode: string | null;
@@ -107,12 +169,13 @@ export async function GET(
         patientFirstName: firstName,
         descricao: String(row.descricao || ''),
         netAmount: Number(row.net_amount || 0),
-        grossAmount: Number(row.gross_amount || 0),
+        grossAmount,
         pixAmount,
         feePassThrough: Boolean(row.fee_pass_through),
         nativePassThrough: Boolean(meta.nativePassThrough),
-        maxInstallments: Number(row.max_installments || 12),
+        maxInstallments,
         installmentPreview: Array.isArray(meta.installmentPreview) ? meta.installmentPreview : [],
+        realInstallments,
         checkoutUrl: isPendingActive ? row.checkout_url : null,
         mpPublicKey: isPendingActive && mpPublicKey ? mpPublicKey : null,
         transparentCardEnabled: Boolean(isPendingActive && mpReady && mpPublicKey),

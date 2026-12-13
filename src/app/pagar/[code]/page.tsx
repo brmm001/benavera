@@ -333,10 +333,29 @@ function PagarCheckoutContent() {
 
   const isPaid = data.status === 'PAID';
   const isClosed = ['CANCELLED', 'EXPIRED', 'REFUNDED', 'CHARGEBACK'].includes(data.status);
-  const pixSavings = Math.max(0, Number((Number(data.grossAmount || 0) - Number(data.pixAmount || 0)).toFixed(2)));
-  const maxInstPreview = Array.isArray(data.installmentPreview)
-    ? data.installmentPreview[data.installmentPreview.length - 1]
-    : null;
+  const netAmountNum = Number(data.netAmount || 0);
+  const grossAmountNum = Number(data.grossAmount || netAmountNum);
+  const pixAmountNum = Number(data.pixAmount || netAmountNum);
+  const cardProcessingFee = Math.max(0, Number((grossAmountNum - netAmountNum).toFixed(2)));
+  const pixProcessingFee = Math.max(0, Number((pixAmountNum - netAmountNum).toFixed(2)));
+  const pixSavings = Math.max(0, Number((grossAmountNum - pixAmountNum).toFixed(2)));
+
+  // Prioriza tabela REAL do Mercado Pago (valores idênticos ao seletor do cartão à esquerda)
+  const realInstList: Array<{ parcelas: number; valorParcela: number; valorTotal: number }> =
+    Array.isArray(data.realInstallments) && data.realInstallments.length > 0
+      ? data.realInstallments
+      : Array.isArray(data.installmentPreview)
+        ? data.installmentPreview.map((x: any) => ({
+            parcelas: Number(x.parcelas),
+            valorParcela: Number(x.valorParcelaEstimado),
+            valorTotal: Number(x.valorTotalEstimado),
+          }))
+        : [];
+  const isExactMpTable = Array.isArray(data.realInstallments) && data.realInstallments.length > 0;
+  const maxInstOption = realInstList.length > 0 ? realInstList[realInstList.length - 1] : null;
+  const quickInstOptions = realInstList.filter((o) =>
+    [3, 6, 12, maxInstOption?.parcelas].includes(o.parcelas)
+  );
   const activeStep = isPaid ? 3 : 2;
 
   return (
@@ -1307,40 +1326,89 @@ function PagarCheckoutContent() {
                     {data.descricao}
                   </div>
 
-                  <div style={{ display: 'grid', gap: '10px', padding: '14px 0', borderTop: '1px solid #f1f5f9', borderBottom: '1px solid #f1f5f9', fontSize: '13.5px' }}>
+                  <div style={{ display: 'grid', gap: '9px', padding: '14px 0', borderTop: '1px solid #f1f5f9', borderBottom: '1px solid #f1f5f9', fontSize: '13.5px' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}>
                       <span>Valor do tratamento</span>
-                      <strong style={{ color: '#0f172a' }}>{fmtBrl(data.netAmount)}</strong>
+                      <strong style={{ color: '#0f172a' }}>{fmtBrl(netAmountNum)}</strong>
                     </div>
 
                     {payTab === 'PIX' && data.transparentPixEnabled ? (
                       <>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', color: '#047857' }}>
-                          <span>Modalidade selecionada</span>
-                          <strong>PIX à vista</strong>
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', paddingTop: '6px' }}>
-                          <span style={{ fontWeight: 800, color: '#0f172a' }}>Total no PIX</span>
+                        {pixProcessingFee > 0 && (
+                          <div style={{ display: 'flex', justifyContent: 'space-between', color: '#64748b', fontSize: '12.5px' }}>
+                            <span>Taxa operacional PIX</span>
+                            <span>+ {fmtBrl(pixProcessingFee)}</span>
+                          </div>
+                        )}
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', paddingTop: '8px', borderTop: '1px dashed #e2e8f0' }}>
+                          <span style={{ fontWeight: 800, color: '#0f172a' }}>Total à vista no PIX</span>
                           <span style={{ fontSize: '24px', fontWeight: 900, color: '#047857' }}>
-                            {fmtBrl(data.pixAmount)}
+                            {fmtBrl(pixAmountNum)}
                           </span>
                         </div>
+                        {pixSavings >= 1 && (
+                          <div style={{ textAlign: 'right', fontSize: '12px', color: '#047857', fontWeight: 700, marginTop: '-2px' }}>
+                            Economia de {fmtBrl(pixSavings)} em relação ao cartão à vista
+                          </div>
+                        )}
                       </>
                     ) : (
                       <>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}>
-                          <span>Modalidade selecionada</span>
-                          <strong style={{ color: '#4338ca' }}>Cartão em até {data.maxInstallments}x</strong>
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', paddingTop: '6px' }}>
-                          <span style={{ fontWeight: 800, color: '#0f172a' }}>Total no cartão</span>
-                          <span style={{ fontSize: '24px', fontWeight: 900, color: '#1c1d4c' }}>
-                            {fmtBrl(data.grossAmount || data.netAmount)}
+                        {cardProcessingFee > 0 && (
+                          <div style={{ display: 'flex', justifyContent: 'space-between', color: '#64748b', fontSize: '12.5px' }}>
+                            <span>Taxa de processamento (cartão)</span>
+                            <span>+ {fmtBrl(cardProcessingFee)}</span>
+                          </div>
+                        )}
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', paddingTop: '8px', borderTop: '1px dashed #e2e8f0' }}>
+                          <span style={{ fontWeight: 800, color: '#0f172a' }}>À vista no cartão (1x)</span>
+                          <span style={{ fontSize: '23px', fontWeight: 900, color: '#1c1d4c' }}>
+                            {fmtBrl(grossAmountNum)}
                           </span>
                         </div>
-                        {maxInstPreview && (
-                          <div style={{ textAlign: 'right', fontSize: '12px', color: '#4338ca', fontWeight: 700, marginTop: '-4px' }}>
-                            ou em até {maxInstPreview.parcelas}x de ~{fmtBrl(maxInstPreview.valorParcelaEstimado)}
+                        {maxInstOption && (
+                          <div
+                            style={{
+                              marginTop: '4px',
+                              padding: '10px 12px',
+                              borderRadius: '11px',
+                              background: '#eef2ff',
+                              border: '1px solid #c7d2fe',
+                            }}
+                          >
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px' }}>
+                              <span style={{ fontSize: '12px', fontWeight: 700, color: '#3730a3' }}>
+                                Parcelado em até {maxInstOption.parcelas}x
+                              </span>
+                              <span style={{ fontSize: '15px', fontWeight: 900, color: '#312e81' }}>
+                                {isExactMpTable ? '' : '~'}
+                                {fmtBrl(maxInstOption.valorParcela)}/mês
+                              </span>
+                            </div>
+                            <div style={{ fontSize: '11.5px', color: '#4338ca', marginTop: '3px', display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                              <span>Total em {maxInstOption.parcelas}x (com juros do cartão)</span>
+                              <strong>{fmtBrl(maxInstOption.valorTotal)}</strong>
+                            </div>
+                            {quickInstOptions.length > 1 && (
+                              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px', paddingTop: '8px', borderTop: '1px dashed #c7d2fe' }}>
+                                {quickInstOptions.map((o) => (
+                                  <span
+                                    key={o.parcelas}
+                                    style={{
+                                      fontSize: '11px',
+                                      fontWeight: 700,
+                                      color: '#3730a3',
+                                      background: '#fff',
+                                      border: '1px solid #c7d2fe',
+                                      padding: '2px 7px',
+                                      borderRadius: '6px',
+                                    }}
+                                  >
+                                    {o.parcelas}x {fmtBrl(o.valorParcela)}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                           </div>
                         )}
                       </>
