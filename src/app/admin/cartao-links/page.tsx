@@ -28,6 +28,7 @@ export default function AdminCartaoLinksPage() {
   const [stats, setStats] = useState<any>(null);
   const [settings, setSettings] = useState<CardLinkSettingsDTO | null>(null);
   const [availability, setAvailability] = useState<Array<{ id: CardLinkProvider; configured: boolean; reason: string }>>([]);
+  const [transparentReady, setTransparentReady] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -47,6 +48,7 @@ export default function AdminCartaoLinksPage() {
       if (settingsRes.ok) {
         setSettings(settingsData.settings || null);
         setAvailability(settingsData.availability || []);
+        setTransparentReady(Boolean(settingsData.transparentCheckoutReady));
       }
     } finally {
       setLoading(false);
@@ -74,6 +76,7 @@ export default function AdminCartaoLinksPage() {
       } else {
         setSettings(d.settings);
         setAvailability(d.availability || []);
+        setTransparentReady(Boolean(d.transparentCheckoutReady));
         setFeedback({ kind: 'ok', text: 'Configurações de Cartão Parcelado via Link salvas com sucesso!' });
       }
     } finally {
@@ -301,8 +304,46 @@ export default function AdminCartaoLinksPage() {
           </div>
 
           <h2 style={{ margin: '0 0 14px', fontSize: '16px', fontWeight: 800, color: '#0f172a' }}>
-            2. Regras de Repasse (100% Líquido) &amp; Credencial InfinitePay
+            2. Checkout Transparente (Mercado Pago), Credencial InfinitePay &amp; Taxas
           </h2>
+
+          <div
+            style={{
+              marginBottom: '16px',
+              padding: '14px 16px',
+              borderRadius: '12px',
+              background: transparentReady ? '#ecfdf5' : '#fffbeb',
+              border: `1px solid ${transparentReady ? '#a7f3d0' : '#fcd34d'}`,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '8px' }}>
+              <label style={{ fontSize: '13px', fontWeight: 800, color: '#0f172a' }}>
+                Public Key do Mercado Pago (para Checkout Transparente em /pagar/[code])
+              </label>
+              <span
+                style={{
+                  fontSize: '11px',
+                  fontWeight: 800,
+                  padding: '3px 9px',
+                  borderRadius: '99px',
+                  background: transparentReady ? '#d1fae5' : '#fef3c7',
+                  color: transparentReady ? '#065f46' : '#92400e',
+                }}
+              >
+                {transparentReady ? '● Checkout Transparente Ativo' : '⚠ Cole sua Public Key para ativar o Brick Transparente'}
+              </span>
+            </div>
+            <input
+              type="text"
+              value={settings.mercadopago_public_key || ''}
+              onChange={e => setSettings({ ...settings, mercadopago_public_key: e.target.value })}
+              placeholder="APP_USR-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (opcional se já estiver na Vercel)"
+              style={{ width: '100%', padding: '10px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '13.5px', boxSizing: 'border-box', background: '#fff' }}
+            />
+            <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '6px' }}>
+              Quando configurada (aqui ou via <code>NEXT_PUBLIC_MERCADOPAGO_PUBLIC_KEY</code> na Vercel), o paciente digita o cartão e escolhe as parcelas diretamente dentro do checkout Benavera, sem redirecionamento, além de poder pagar por PIX instantâneo.
+            </div>
+          </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '14px', marginBottom: '18px' }}>
             <div>

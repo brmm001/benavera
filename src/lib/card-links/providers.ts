@@ -342,7 +342,7 @@ export async function checkMercadoPagoPaymentByOrderNsu(
     }
   }
 
-  if (!payment) {
+  if (orderNsu && (!payment || String(payment.status || '').toLowerCase() !== 'approved')) {
     const res = await fetch(
       `${base}/v1/payments/search?external_reference=${encodeURIComponent(orderNsu)}&sort=date_created&criteria=desc&limit=5`,
       { headers, signal: AbortSignal.timeout(12000) }
@@ -350,7 +350,12 @@ export async function checkMercadoPagoPaymentByOrderNsu(
     if (res.ok) {
       const search = (await res.json().catch(() => ({}))) as { results?: Array<Record<string, unknown>> };
       const list = Array.isArray(search.results) ? search.results : [];
-      payment = list.find(p => String(p.status || '').toLowerCase() === 'approved') || list[0] || null;
+      const approved = list.find(p => String(p.status || '').toLowerCase() === 'approved');
+      if (approved) {
+        payment = approved;
+      } else if (!payment && list[0]) {
+        payment = list[0];
+      }
     }
   }
 

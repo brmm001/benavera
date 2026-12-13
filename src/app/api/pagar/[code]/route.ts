@@ -1,14 +1,20 @@
 // src/app/api/pagar/[code]/route.ts
-// API pública (sem vazar PII) para o paciente visualizar o resumo do pagamento parcelado e ir ao checkout seguro
+// API pública (sem vazar PII) para o paciente visualizar o resumo da compra e concluir no Checkout Transparente Mercado Pago
 
 import { NextRequest, NextResponse } from 'next/server';
 import { sql } from '@/lib/benavera-db';
+import { isMercadoPagoConfigured } from '@/lib/mercadopago';
 import {
+  calculatePixTransparentAmount,
   getCardLinkProviderMeta,
   isValidCardLinkCode,
   normalizeCardLinkProvider,
 } from '@/lib/card-links/pricing';
-import { syncCardPaymentLinkById } from '@/lib/card-links/service';
+import {
+  getCardLinkSettings,
+  resolveEffectiveMpPublicKey,
+  syncCardPaymentLinkById,
+} from '@/lib/card-links/service';
 
 export async function GET(
   request: NextRequest,
@@ -21,18 +27,22 @@ export async function GET(
   }
 
   try {
-    const rows = await sql`
-      SELECT
-        l.id, l.code, l.provider, l.checkout_url, l.patient_nome, l.descricao,
-        l.net_amount, l.gross_amount, l.fee_pass_through, l.max_installments,
-        l.paid_installments, l.paid_amount, l.card_brand, l.status,
-        l.paid_at, l.expires_at, l.metadata, l.created_at,
-        c.nome_fantasia AS clinic_nome, c.cidade AS clinic_cidade, c.estado AS clinic_estado
-      FROM card_payment_links l
-      JOIN clinics c ON c.id = l.clinic_id
-      WHERE l.code = ${trimmed}
-      LIMIT 1
-    `;
+    const [rows, settings] = await Promise.all([
+      sql`
+        SELECT
+          l.id, l.code, l.provider, l.checkout_url, l.patient_nome, l.descricao,
+          l.net_amount, l.gross_amount, l.fee_pass_through, l.max_installments,
+          l.paid_installments, l.paid_amount, l.card_brand, l.status,
+          l.paid_at, l.expires_at, l.metadata, l.created_at,
+          c.nome_fantasia AS clinic_nome, c.cidade AS clinic_cidade, c.estado AS clinic_estado
+        FROM card_payment_links l
+        JOIN clinics c ON c.id = l.clinic_id
+        WHERE l.code = ${trimmed}
+        LIMIT 1
+      `,
+      getCardLinkSettings(),
+    ]);
+
     let row = rows[0];
     if (!row) {
       return NextResponse.json({ error: 'Link de pagamento não encontrado.' }, { status: 404 });
@@ -54,12 +64,43 @@ export async function GET(
 
     const firstName = String(row.patient_nome || '').trim().split(/\s+/)[0] || '';
     const meta = (row.metadata && typeof row.metadata === 'object' ? row.metadata : {}) as Record<string, any>;
-    const providerMeta = getCardLinkProviderMeta(normalizeCardLinkProvider(row.provider));
+    const provider = normalizeCardLinkProvider(row.provider);
+    const providerMeta = getCardLinkProviderMeta(provider);
+    const mpReady = provider === 'mercadopago' && isMercadoPagoConfigured();
+    const mpPublicKey = mpReady ? resolveEffectiveMpPublicKey(settings) : '';
+    const isPendingActive = String(row.status) === 'PENDING' && !isExpired;
+
+    const { pixAmount } = calculatePixTransparentAmount({
+      netAmount: Number(row.net_amount || 0),
+      feePassThrough: Boolean(row.fee_pass_through),
+      benaveraTakeRatePercent: Number(meta.benaveraTakeRateUsed ?? settings.benavera_take_rate_percent ?? 0),
+    });
+
+    // Recupera PIX transparente já emitido se ainda estiver dentro da validade
+    let activePix: {
+      qrCode: string | null;
+      qrCodeBase64: string | null;
+      expiresAt: string | null;
+      amount: number;
+    } | null = null;
+    if (isPendingActive && meta.transparentPix && typeof meta.transparentPix === 'object') {
+      const tp = meta.transparentPix as Record<string, any>;
+      const expMs = tp.expiresAt ? Date.parse(String(tp.expiresAt)) : 0;
+      if (tp.qrCode && (!expMs || expMs > Date.now() + 30_000)) {
+        activePix = {
+          qrCode: String(tp.qrCode),
+          qrCodeBase64: tp.qrCodeBase64 ? String(tp.qrCodeBase64) : null,
+          expiresAt: tp.expiresAt ? String(tp.expiresAt) : null,
+          amount: Number(tp.amount || pixAmount),
+        };
+      }
+    }
 
     return NextResponse.json(
       {
         code: String(row.code),
         status: isExpired ? 'EXPIRED' : String(row.status),
+        provider,
         clinicNome: String(row.clinic_nome || 'Clínica Parceira'),
         clinicCidade: row.clinic_cidade ? String(row.clinic_cidade) : null,
         clinicEstado: row.clinic_estado ? String(row.clinic_estado) : null,
@@ -67,11 +108,16 @@ export async function GET(
         descricao: String(row.descricao || ''),
         netAmount: Number(row.net_amount || 0),
         grossAmount: Number(row.gross_amount || 0),
+        pixAmount,
         feePassThrough: Boolean(row.fee_pass_through),
         nativePassThrough: Boolean(meta.nativePassThrough),
         maxInstallments: Number(row.max_installments || 12),
         installmentPreview: Array.isArray(meta.installmentPreview) ? meta.installmentPreview : [],
-        checkoutUrl: String(row.status) === 'PENDING' && !isExpired ? row.checkout_url : null,
+        checkoutUrl: isPendingActive ? row.checkout_url : null,
+        mpPublicKey: isPendingActive && mpPublicKey ? mpPublicKey : null,
+        transparentCardEnabled: Boolean(isPendingActive && mpReady && mpPublicKey),
+        transparentPixEnabled: Boolean(isPendingActive && mpReady),
+        activePix,
         providerLabel: providerMeta.shortLabel,
         paidInstallments: row.paid_installments ? Number(row.paid_installments) : null,
         paidAmount: row.paid_amount ? Number(row.paid_amount) : null,

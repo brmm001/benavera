@@ -78,6 +78,7 @@ async function mpRequest<T>(
     method?: 'GET' | 'POST' | 'PUT';
     body?: unknown;
     idempotencyKey?: string;
+    extraHeaders?: Record<string, string>;
   } = {}
 ): Promise<T> {
   const token = getAccessToken();
@@ -87,6 +88,7 @@ async function mpRequest<T>(
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
     Accept: 'application/json',
+    ...(options.extraHeaders || {}),
   };
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -419,6 +421,174 @@ export async function createMpPixPayment(input: CreatePixPaymentInput): Promise<
 
 export async function getMpPayment(id: string): Promise<MpPaymentResponse> {
   return mpRequest<MpPaymentResponse>(`/v1/payments/${encodeURIComponent(id)}`);
+}
+
+// ── 2A. Cartão de Crédito Transparente (/v1/payments · tokenizado SDK v2) ────
+
+export interface CreateTransparentCardPaymentInput {
+  amount: number;
+  token: string;
+  description: string;
+  installments: number;
+  paymentMethodId: string;
+  issuerId?: string | number | null;
+  externalReference: string;
+  payerEmail: string;
+  payerFirstName?: string;
+  payerLastName?: string;
+  payerDocumentType?: 'CPF' | 'CNPJ';
+  payerDocumentNumber?: string;
+  notificationUrl?: string;
+  statementDescriptor?: string;
+  idempotencyKey: string;
+  deviceId?: string | null;
+  itemId?: string;
+}
+
+export interface TransparentCardPaymentResult {
+  id: string;
+  status: string;
+  statusDetail: string;
+  friendlyMessage: string;
+  approved: boolean;
+  pending: boolean;
+  installments: number;
+  transactionAmount: number;
+  paymentMethodId: string | null;
+  cardLastFour: string | null;
+  raw: MpPaymentResponse;
+}
+
+export function translateMpPaymentStatusDetail(status: string, statusDetail?: string | null): string {
+  const s = String(status || '').toLowerCase();
+  const d = String(statusDetail || '').toLowerCase();
+
+  if (s === 'approved' || d === 'accredited') {
+    return 'Pagamento aprovado com sucesso!';
+  }
+  if (s === 'in_process' || s === 'pending' || d === 'pending_contingency' || d === 'pending_review_manual') {
+    return 'Pagamento em análise de segurança pelo emissor. Em instantes confirmaremos automaticamente.';
+  }
+
+  const map: Record<string, string> = {
+    cc_rejected_insufficient_amount:
+      'Saldo ou limite insuficiente no cartão. Tente outro cartão, ajuste as parcelas ou pague via PIX.',
+    cc_rejected_bad_filled_security_code:
+      'Código de segurança (CVV) incorreto. Confira os dígitos no verso do cartão e tente novamente.',
+    cc_rejected_bad_filled_date:
+      'Data de validade incorreta. Revise o mês e ano impressos no cartão.',
+    cc_rejected_bad_filled_card_number:
+      'Número do cartão inválido. Confira a digitação e tente novamente.',
+    cc_rejected_bad_filled_other:
+      'Algum dado do cartão está incorreto. Revise as informações preenchidas.',
+    cc_rejected_call_for_authorize:
+      'O banco solicitou autorização prévia para esta compra. Libere no app do banco e tente novamente.',
+    cc_rejected_card_disabled:
+      'Cartão temporariamente bloqueado ou desabilitado para compras online. Ative no app do banco.',
+    cc_rejected_card_error:
+      'Não foi possível processar este cartão no momento. Tente novamente ou use outro cartão.',
+    cc_rejected_duplicated_payment:
+      'Já existe uma tentativa idêntica recente. Aguarde alguns segundos antes de tentar novamente.',
+    cc_rejected_high_risk:
+      'Pagamento não autorizado pela análise de segurança. Tente outro cartão ou finalize com PIX instantâneo.',
+    cc_rejected_invalid_installments:
+      'Este cartão não aceita a quantidade de parcelas escolhida. Selecione outra opção de parcelamento.',
+    cc_rejected_max_attempts:
+      'Limite de tentativas atingido para este cartão. Use outro cartão ou finalize com PIX.',
+    cc_rejected_other_reason:
+      'O banco emissor não autorizou a transação. Tente outro cartão ou conclua com PIX.',
+  };
+
+  return map[d] || 'Pagamento não autorizado pelo emissor do cartão. Revise os dados ou tente outro cartão.';
+}
+
+export async function createMpCardPayment(
+  input: CreateTransparentCardPaymentInput
+): Promise<TransparentCardPaymentResult> {
+  const token = String(input.token || '').trim();
+  if (!token) {
+    throw new Error('Token do cartão ausente.');
+  }
+  const paymentMethodId = String(input.paymentMethodId || '').trim().toLowerCase();
+  if (!paymentMethodId) {
+    throw new Error('Bandeira do cartão não identificada.');
+  }
+  const installments = Math.max(1, Math.min(12, Math.round(Number(input.installments || 1))));
+  const amount = Number(input.amount.toFixed(2));
+  const docDigits = String(input.payerDocumentNumber || '').replace(/\D/g, '');
+  const docType =
+    input.payerDocumentType || (docDigits.length === 14 ? 'CNPJ' : 'CPF');
+
+  const payer: Record<string, unknown> = {
+    email: input.payerEmail.trim().toLowerCase(),
+    ...(input.payerFirstName ? { first_name: input.payerFirstName.trim().slice(0, 60) } : {}),
+    ...(input.payerLastName ? { last_name: input.payerLastName.trim().slice(0, 60) } : {}),
+    ...(docDigits.length === 11 || docDigits.length === 14
+      ? { identification: { type: docType, number: docDigits } }
+      : {}),
+  };
+
+  const payload: Record<string, unknown> = {
+    transaction_amount: amount,
+    token,
+    description: input.description.slice(0, 250),
+    installments,
+    payment_method_id: paymentMethodId,
+    ...(input.issuerId !== undefined && input.issuerId !== null && String(input.issuerId).trim() !== ''
+      ? { issuer_id: Number(input.issuerId) || String(input.issuerId) }
+      : {}),
+    external_reference: input.externalReference,
+    statement_descriptor: (input.statementDescriptor || 'BENAVERA').slice(0, 22),
+    payer,
+    additional_info: {
+      items: [
+        {
+          id: input.itemId || input.externalReference,
+          title: input.description.slice(0, 120),
+          description: input.description.slice(0, 250),
+          category_id: 'services',
+          quantity: 1,
+          unit_price: amount,
+        },
+      ],
+    },
+  };
+
+  if (input.notificationUrl) {
+    payload.notification_url = input.notificationUrl;
+  }
+
+  const extraHeaders: Record<string, string> = {};
+  if (input.deviceId && input.deviceId.trim()) {
+    extraHeaders['X-meli-session-id'] = input.deviceId.trim().slice(0, 256);
+  }
+
+  const raw = await mpRequest<MpPaymentResponse & {
+    installments?: number;
+    card?: { last_four_digits?: string };
+  }>('/v1/payments', {
+    method: 'POST',
+    body: payload,
+    idempotencyKey: input.idempotencyKey,
+    extraHeaders,
+  });
+
+  const status = String(raw.status || 'rejected').toLowerCase();
+  const statusDetail = String(raw.status_detail || '');
+
+  return {
+    id: String(raw.id),
+    status,
+    statusDetail,
+    friendlyMessage: translateMpPaymentStatusDetail(status, statusDetail),
+    approved: status === 'approved',
+    pending: status === 'in_process' || status === 'pending',
+    installments: Number(raw.installments || installments),
+    transactionAmount: Number(raw.transaction_amount ?? amount),
+    paymentMethodId: raw.payment_method_id ? String(raw.payment_method_id) : paymentMethodId,
+    cardLastFour: raw.card?.last_four_digits ? String(raw.card.last_four_digits) : null,
+    raw,
+  };
 }
 
 // ── 2B. Boleto Bancário Nativo Transparente (/v1/payments · bolbradesco) ─────

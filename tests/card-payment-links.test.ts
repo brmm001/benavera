@@ -8,6 +8,7 @@ import {
   buildCardLinkPublicUrl,
   buildCardLinkWhatsAppUrl,
   calculateCardLinkPricing,
+  calculatePixTransparentAmount,
   getCardLinkProviderMeta,
   isValidCardLinkCode,
   normalizeCardLinkProvider,
@@ -15,6 +16,7 @@ import {
   roundUpCents,
 } from '../src/lib/card-links/pricing';
 import { mapAsaasStatus, mapMercadoPagoStatus } from '../src/lib/card-links/providers';
+import { translateMpPaymentStatusDetail } from '../src/lib/mercadopago';
 
 describe('Cartão Parcelado via Link — Precificação e Gross-Up (Recebimento Líquido Integral)', () => {
   it('Mercado Pago com repasse ativo garante recebimento líquido >= valor combinado em múltiplos valores', () => {
@@ -246,5 +248,39 @@ describe('Cartão Parcelado via Link — Provedores, Validações e Links', () =
     assert.equal(mapAsaasStatus('REFUNDED'), 'REFUNDED');
     assert.equal(mapAsaasStatus('CHARGEBACK_REQUESTED'), 'CHARGEBACK');
     assert.equal(mapAsaasStatus('PENDING'), 'PENDING');
+  });
+
+  it('Calcula valor PIX transparente com gross-up de 0,99% garantindo líquido integral e economia vs cartão', () => {
+    const card = calculateCardLinkPricing({
+      netAmount: 2000,
+      provider: 'mercadopago',
+      feePassThrough: true,
+      mdrPercent: 4.98,
+      fixedFeeBrl: 0,
+      benaveraTakeRatePercent: 0,
+      maxInstallments: 12,
+    });
+    const pix = calculatePixTransparentAmount({
+      netAmount: 2000,
+      feePassThrough: true,
+      benaveraTakeRatePercent: 0,
+    });
+
+    assert.ok(roundCents(pix.pixAmount - pix.pixFeeEstimated) >= 2000);
+    assert.ok(pix.pixAmount < card.grossAmount, 'PIX transparente deve ser mais barato que cartão com MDR de 4,98%');
+
+    const pixNoPassThrough = calculatePixTransparentAmount({
+      netAmount: 2000,
+      feePassThrough: false,
+    });
+    assert.equal(pixNoPassThrough.pixAmount, 2000);
+  });
+
+  it('Traduz motivos de aprovação, análise e recusa do Mercado Pago para mensagens amigáveis em português', () => {
+    assert.ok(translateMpPaymentStatusDetail('approved', 'accredited').includes('aprovado'));
+    assert.ok(translateMpPaymentStatusDetail('in_process', 'pending_contingency').includes('análise'));
+    assert.ok(translateMpPaymentStatusDetail('rejected', 'cc_rejected_insufficient_amount').includes('limite'));
+    assert.ok(translateMpPaymentStatusDetail('rejected', 'cc_rejected_bad_filled_security_code').includes('CVV'));
+    assert.ok(translateMpPaymentStatusDetail('rejected', 'cc_rejected_call_for_authorize').includes('autorização'));
   });
 });

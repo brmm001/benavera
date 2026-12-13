@@ -77,6 +77,7 @@ export interface CardLinkSettingsDTO {
   benavera_take_rate_percent: number;
   monthly_interest_estimate_percent: number;
   infinitepay_handle: string | null;
+  mercadopago_public_key?: string | null;
   allow_free_plan: boolean;
   updated_at?: string | null;
 }
@@ -217,6 +218,27 @@ export function calculateCardLinkPricing(params: {
     nativePassThrough: meta.nativeFeePassThrough && params.feePassThrough,
     maxInstallments,
     installmentPreview,
+  };
+}
+
+export function calculatePixTransparentAmount(params: {
+  netAmount: number;
+  feePassThrough: boolean;
+  benaveraTakeRatePercent?: number;
+  pixMdrPercent?: number;
+}): { pixAmount: number; pixFeeEstimated: number } {
+  const net = roundCents(params.netAmount);
+  if (net <= 0) return { pixAmount: 0, pixFeeEstimated: 0 };
+  const pixMdr = Math.max(0, Math.min(10, Number(params.pixMdrPercent ?? 0.99))) / 100;
+  const takeRate = Math.max(0, Math.min(25, Number(params.benaveraTakeRatePercent ?? 0))) / 100;
+  if (!params.feePassThrough) {
+    return { pixAmount: net, pixFeeEstimated: roundCents(net * pixMdr) };
+  }
+  const denom = Math.max(0.5, 1 - pixMdr - takeRate);
+  const pixAmount = roundUpCents(net / denom);
+  return {
+    pixAmount,
+    pixFeeEstimated: roundCents(pixAmount * pixMdr),
   };
 }
 

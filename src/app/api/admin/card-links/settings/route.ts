@@ -7,6 +7,7 @@ import { CARD_LINK_PROVIDERS } from '@/lib/card-links/pricing';
 import {
   getCardLinkSettings,
   getProvidersAvailability,
+  resolveEffectiveMpPublicKey,
   updateCardLinkSettings,
 } from '@/lib/card-links/service';
 
@@ -24,6 +25,7 @@ export async function GET() {
         settings,
         providers: CARD_LINK_PROVIDERS,
         availability: getProvidersAvailability(settings),
+        transparentCheckoutReady: Boolean(resolveEffectiveMpPublicKey(settings)),
       },
       { headers: { 'Cache-Control': 'no-store' } }
     );
@@ -47,6 +49,7 @@ export async function PATCH(request: NextRequest) {
         success: true,
         settings: updated,
         availability: getProvidersAvailability(updated),
+        transparentCheckoutReady: Boolean(resolveEffectiveMpPublicKey(updated)),
       },
       { headers: { 'Cache-Control': 'no-store' } }
     );

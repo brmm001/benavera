@@ -4,6 +4,7 @@
 import { randomBytes } from 'node:crypto';
 import { sql } from '@/lib/benavera-db';
 import { getBaseUrl } from '@/lib/email-engine';
+import { getMercadoPagoPublicKey } from '@/lib/mercadopago';
 import { createNotification } from '@/lib/application-service';
 import type { SessionPayload } from '@/lib/auth';
 import {
@@ -32,9 +33,16 @@ const DEFAULT_SETTINGS: CardLinkSettingsDTO = {
   benavera_take_rate_percent: 0,
   monthly_interest_estimate_percent: 2.49,
   infinitepay_handle: null,
+  mercadopago_public_key: null,
   allow_free_plan: true,
   updated_at: null,
 };
+
+export function resolveEffectiveMpPublicKey(settings?: CardLinkSettingsDTO | null): string {
+  const fromSettings = String(settings?.mercadopago_public_key || '').trim();
+  if (fromSettings) return fromSettings;
+  return getMercadoPagoPublicKey();
+}
 
 export async function getCardLinkSettings(): Promise<CardLinkSettingsDTO> {
   try {
@@ -50,6 +58,7 @@ export async function getCardLinkSettings(): Promise<CardLinkSettingsDTO> {
       benavera_take_rate_percent: Number(r.benavera_take_rate_percent ?? 0),
       monthly_interest_estimate_percent: Number(r.monthly_interest_estimate_percent ?? 2.49),
       infinitepay_handle: r.infinitepay_handle ? String(r.infinitepay_handle).trim() : null,
+      mercadopago_public_key: r.mercadopago_public_key ? String(r.mercadopago_public_key).trim() : null,
       allow_free_plan: Boolean(r.allow_free_plan ?? true),
       updated_at: r.updated_at ? String(r.updated_at) : null,
     };
@@ -95,6 +104,10 @@ export async function updateCardLinkSettings(
     patch.infinitepay_handle !== undefined
       ? (String(patch.infinitepay_handle || '').trim().replace(/^@/, '') || null)
       : current.infinitepay_handle;
+  const nextMpPublicKey =
+    patch.mercadopago_public_key !== undefined
+      ? (String(patch.mercadopago_public_key || '').trim() || null)
+      : (current.mercadopago_public_key ?? null);
   const nextAllowFree =
     typeof patch.allow_free_plan === 'boolean' ? patch.allow_free_plan : current.allow_free_plan;
 
@@ -102,12 +115,12 @@ export async function updateCardLinkSettings(
     INSERT INTO card_link_settings (
       id, active_provider, default_max_installments, fee_pass_through,
       mdr_percent, fixed_fee_brl, benavera_take_rate_percent,
-      monthly_interest_estimate_percent, infinitepay_handle, allow_free_plan,
+      monthly_interest_estimate_percent, infinitepay_handle, mercadopago_public_key, allow_free_plan,
       updated_by, updated_at
     ) VALUES (
       1, ${nextProvider}, ${nextMaxInstallments}, ${nextFeePassThrough},
       ${nextMdr}, ${nextFixed}, ${nextTakeRate},
-      ${nextMonthlyEst}, ${nextHandle}, ${nextAllowFree},
+      ${nextMonthlyEst}, ${nextHandle}, ${nextMpPublicKey}, ${nextAllowFree},
       ${updatedByUserId || null}::uuid, NOW()
     )
     ON CONFLICT (id) DO UPDATE SET
@@ -119,6 +132,7 @@ export async function updateCardLinkSettings(
       benavera_take_rate_percent = EXCLUDED.benavera_take_rate_percent,
       monthly_interest_estimate_percent = EXCLUDED.monthly_interest_estimate_percent,
       infinitepay_handle = EXCLUDED.infinitepay_handle,
+      mercadopago_public_key = EXCLUDED.mercadopago_public_key,
       allow_free_plan = EXCLUDED.allow_free_plan,
       updated_by = EXCLUDED.updated_by,
       updated_at = NOW()
