@@ -528,14 +528,15 @@ export async function createMpCardPayment(
       : {}),
   };
 
+  const parsedIssuer = String(input.issuerId ?? '').trim();
   const payload: Record<string, unknown> = {
     transaction_amount: amount,
     token,
     description: input.description.slice(0, 250),
     installments,
     payment_method_id: paymentMethodId,
-    ...(input.issuerId !== undefined && input.issuerId !== null && String(input.issuerId).trim() !== ''
-      ? { issuer_id: Number(input.issuerId) || String(input.issuerId) }
+    ...(parsedIssuer && parsedIssuer !== '0'
+      ? { issuer_id: /^\d+$/.test(parsedIssuer) ? Number(parsedIssuer) : parsedIssuer }
       : {}),
     external_reference: input.externalReference,
     statement_descriptor: (input.statementDescriptor || 'BENAVERA').slice(0, 22),

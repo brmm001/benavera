@@ -1,10 +1,11 @@
 'use client';
 // src/components/TransparentPurchaseCardCheckout.tsx
 // Checkout Transparente PCI-DSS SAQ-A para compras parceladas via Mercado Pago JS SDK v2 (CardPayment Brick).
-// Suporta 1x até 12x, detecção automática de bandeira/banco emissor e Device Fingerprint antifraude.
+// Aceita todos os cartões brasileiros (crédito, múltiplos e pré-pagos), protege contra double-mount do React
+// e nunca desmonta o formulário em avisos não-críticos durante a digitação.
 
 import { useEffect, useId, useRef, useState } from 'react';
-import { Lock, AlertTriangle, ShieldCheck } from 'lucide-react';
+import { Lock, AlertTriangle, ShieldCheck, RefreshCw, ExternalLink } from 'lucide-react';
 
 interface MpBrickController {
   unmount?: () => void;
@@ -22,6 +23,12 @@ interface MpPurchaseCardFormData {
       number?: string;
     };
   };
+}
+
+interface MpBrickError {
+  type?: 'critical' | 'non_critical' | string;
+  cause?: string;
+  message?: string;
 }
 
 interface MpSdkInstance {
@@ -49,16 +56,26 @@ function loadMercadoPagoSdkV2(): Promise<void> {
   if (mpSdkPromise) return mpSdkPromise;
 
   mpSdkPromise = new Promise<void>((resolve, reject) => {
-    const existing = document.querySelector<HTMLScriptElement>('script[src="https://sdk.mercadopago.com/js/v2"]');
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src="https://sdk.mercadopago.com/js/v2"]'
+    );
     if (existing) {
       if (window.MercadoPago) {
         resolve();
         return;
       }
       existing.addEventListener('load', () => resolve(), { once: true });
-      existing.addEventListener('error', () => reject(new Error('Falha ao carregar SDK do Mercado Pago.')), { once: true });
+      existing.addEventListener(
+        'error',
+        () => {
+          mpSdkPromise = null;
+          reject(new Error('Falha ao carregar SDK do Mercado Pago.'));
+        },
+        { once: true }
+      );
       return;
     }
+
     const script = document.createElement('script');
     script.src = 'https://sdk.mercadopago.com/js/v2';
     script.async = true;
@@ -71,16 +88,6 @@ function loadMercadoPagoSdkV2(): Promise<void> {
   });
 
   return mpSdkPromise;
-}
-
-function loadMpSecurityFingerprint(): void {
-  if (typeof window === 'undefined') return;
-  if (document.querySelector('script[src="https://www.mercadopago.com/v2/security.js"]')) return;
-  const s = document.createElement('script');
-  s.src = 'https://www.mercadopago.com/v2/security.js';
-  s.setAttribute('view', 'checkout');
-  s.async = true;
-  document.head.appendChild(s);
 }
 
 export interface TransparentCardSubmitPayload {
@@ -98,7 +105,7 @@ interface Props {
   publicKey: string;
   amount: number;
   maxInstallments: number;
-  itemTitle: string;
+  fallbackCheckoutUrl?: string | null;
   onSubmitPayment: (payload: TransparentCardSubmitPayload) => Promise<void>;
 }
 
@@ -106,7 +113,7 @@ export function TransparentPurchaseCardCheckout({
   publicKey,
   amount,
   maxInstallments,
-  itemTitle,
+  fallbackCheckoutUrl,
   onSubmitPayment,
 }: Props) {
   const reactId = useId().replace(/:/g, '');
@@ -115,69 +122,60 @@ export function TransparentPurchaseCardCheckout({
   submitRef.current = onSubmitPayment;
 
   const [ready, setReady] = useState(false);
-  const [sdkError, setSdkError] = useState<string | null>(null);
+  const [criticalError, setCriticalError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  const fixedAmount = Number(Number(amount || 0).toFixed(2));
+  const safeMax = Math.max(1, Math.min(18, Math.round(Number(maxInstallments || 12))));
 
   useEffect(() => {
     let active = true;
-    let controller: MpBrickController | null = null;
+    let mountedController: MpBrickController | null = null;
 
     setReady(false);
-    setSdkError(null);
+    setCriticalError(null);
 
     if (!publicKey) {
-      setSdkError('Chave pública do Mercado Pago não configurada.');
+      setCriticalError('Chave pública do Mercado Pago não configurada.');
       return;
     }
-
-    loadMpSecurityFingerprint();
+    if (!Number.isFinite(fixedAmount) || fixedAmount <= 0) {
+      setCriticalError('Valor inválido para inicialização do pagamento.');
+      return;
+    }
 
     (async () => {
       try {
         await loadMercadoPagoSdkV2();
         if (!active || !window.MercadoPago) return;
 
+        const containerEl = document.getElementById(containerId);
+        if (!containerEl) return;
+        // Limpa qualquer resíduo antes de montar (evita colisão em StrictMode/remount)
+        containerEl.innerHTML = '';
+
         const mp = new window.MercadoPago(publicKey, { locale: 'pt-BR' });
         const bricks = mp.bricks();
-        const safeMax = Math.max(1, Math.min(18, Math.round(maxInstallments || 18)));
 
-        controller = await bricks.create('cardPayment', containerId, {
+        const created = await bricks.create('cardPayment', containerId, {
           initialization: {
-            amount: Number(amount.toFixed(2)),
+            amount: fixedAmount,
           },
           customization: {
             paymentMethods: {
-              minInstallments: 1,
               maxInstallments: safeMax,
-              types: {
-                excluded: ['debit_card', 'prepaid_card'],
-              },
             },
             visual: {
               hideFormTitle: true,
               style: {
                 theme: 'default',
                 customVariables: {
-                  textPrimaryColor: '#0f172a',
-                  textSecondaryColor: '#64748b',
-                  inputBackgroundColor: '#f8fafc',
-                  formBackgroundColor: '#ffffff',
                   baseColor: '#4338ca',
-                  baseColorFirstVariant: '#3730a3',
-                  baseColorSecondVariant: '#312e81',
-                  errorColor: '#dc2626',
-                  successColor: '#059669',
-                  outlinePrimaryColor: '#cbd5e1',
-                  outlineSecondaryColor: '#e2e8f0',
-                  buttonTextColor: '#ffffff',
-                  borderRadiusSmall: '8px',
-                  borderRadiusMedium: '12px',
-                  borderRadiusLarge: '14px',
-                  fontSizeMedium: '14px',
-                  fontWeightSemiBold: '700',
+                  borderRadiusMedium: '10px',
                 },
               },
               texts: {
-                formSubmit: `Finalizar pagamento seguro`,
+                formSubmit: 'Finalizar pagamento seguro',
               },
             },
           },
@@ -189,7 +187,7 @@ export function TransparentPurchaseCardCheckout({
               const token = String(formData?.token || '').trim();
               const paymentMethodId = String(formData?.payment_method_id || '').trim();
               if (!token || !paymentMethodId) {
-                throw new Error('Revise os dados do cartão e tente novamente.');
+                return;
               }
               const docTypeRaw = String(formData?.payer?.identification?.type || 'CPF').toUpperCase();
               await submitRef.current({
@@ -210,52 +208,54 @@ export function TransparentPurchaseCardCheckout({
             },
             onError: (err: unknown) => {
               if (!active) return;
-              const msg =
-                err && typeof err === 'object' && 'message' in err
-                  ? String((err as { message?: unknown }).message || '')
-                  : '';
-              if (msg) setSdkError(msg);
+              const mpErr = (err && typeof err === 'object' ? err : {}) as MpBrickError;
+              // Erros `non_critical` acontecem normalmente durante digitação/validação de campos — nunca desmontar o formulário!
+              if (mpErr.type === 'non_critical' || !mpErr.type) {
+                console.warn('[MP CardPayment Brick non_critical]', mpErr.cause || mpErr.message || err);
+                return;
+              }
+              console.error('[MP CardPayment Brick critical]', mpErr);
+              setCriticalError(
+                'Não foi possível carregar o formulário de cartão do Mercado Pago neste navegador (verifique bloqueadores de anúncios ou tente recarregar).'
+              );
             },
           },
         });
+
+        // Se desmontou enquanto bricks.create ainda estava em voo, desmonta imediatamente!
+        if (!active) {
+          try {
+            created?.unmount?.();
+          } catch {
+            // silencioso
+          }
+          return;
+        }
+
+        mountedController = created;
       } catch (err) {
         if (active) {
-          setSdkError(err instanceof Error ? err.message : 'Erro ao carregar formulário seguro de cartão.');
+          console.error('[MP CardPayment Brick init exception]', err);
+          setCriticalError(
+            err instanceof Error
+              ? err.message
+              : 'Erro ao inicializar o formulário seguro do Mercado Pago.'
+          );
         }
       }
     })();
 
     return () => {
       active = false;
-      try {
-        controller?.unmount?.();
-      } catch {
-        // silencioso no unmount
+      if (mountedController) {
+        try {
+          mountedController.unmount?.();
+        } catch {
+          // silencioso no unmount
+        }
       }
     };
-  }, [publicKey, amount, maxInstallments, itemTitle, containerId]);
-
-  if (sdkError) {
-    return (
-      <div
-        style={{
-          padding: '16px',
-          borderRadius: '12px',
-          background: '#fef2f2',
-          border: '1px solid #fecaca',
-          color: '#991b1b',
-          fontSize: '13.5px',
-          display: 'flex',
-          alignItems: 'flex-start',
-          gap: '10px',
-          lineHeight: 1.5,
-        }}
-      >
-        <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: '2px' }} />
-        <span>{sdkError}</span>
-      </div>
-    );
-  }
+  }, [publicKey, fixedAmount, safeMax, containerId, reloadNonce]);
 
   return (
     <div>
@@ -283,7 +283,70 @@ export function TransparentPurchaseCardCheckout({
         </div>
       </div>
 
-      {!ready && (
+      {criticalError && (
+        <div
+          style={{
+            marginBottom: '14px',
+            padding: '14px 16px',
+            borderRadius: '12px',
+            background: '#fef2f2',
+            border: '1px solid #fecaca',
+            color: '#991b1b',
+            fontSize: '13px',
+            lineHeight: 1.5,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', marginBottom: '10px' }}>
+            <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: '2px' }} />
+            <span>{criticalError}</span>
+          </div>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => setReloadNonce((n) => n + 1)}
+              style={{
+                padding: '7px 12px',
+                borderRadius: '8px',
+                border: '1px solid #fca5a5',
+                background: '#fff',
+                color: '#991b1b',
+                fontSize: '12px',
+                fontWeight: 700,
+                cursor: 'pointer',
+                fontFamily: 'inherit',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+              }}
+            >
+              <RefreshCw size={13} />
+              Recarregar formulário
+            </button>
+            {fallbackCheckoutUrl && (
+              <a
+                href={fallbackCheckoutUrl}
+                style={{
+                  padding: '7px 12px',
+                  borderRadius: '8px',
+                  background: '#4338ca',
+                  color: '#fff',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  textDecoration: 'none',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                }}
+              >
+                Pagar direto no Mercado Pago
+                <ExternalLink size={13} />
+              </a>
+            )}
+          </div>
+        </div>
+      )}
+
+      {!ready && !criticalError && (
         <div
           style={{
             padding: '28px 20px',
@@ -298,11 +361,12 @@ export function TransparentPurchaseCardCheckout({
             Preparando checkout seguro do cartão…
           </div>
           <div style={{ fontSize: '12px', color: '#64748b' }}>
-            Carregando parcelas em até {maxInstallments}x e criptografia bancária.
+            Carregando parcelas e criptografia bancária oficial do Mercado Pago.
           </div>
         </div>
       )}
 
+      {/* Container permanece SEMPRE montado no DOM para evitar erros nos Secure Fields */}
       <div id={containerId} />
     </div>
   );

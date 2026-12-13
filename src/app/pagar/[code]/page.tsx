@@ -88,6 +88,7 @@ function PagarCheckoutContent() {
   const [pixCopied, setPixCopied] = useState(false);
   const [pixCountdown, setPixCountdown] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const pixLoadedRef = React.useRef(false);
 
   const load = useCallback(
     async (forceSync = false, silent = false) => {
@@ -105,7 +106,8 @@ function PagarCheckoutContent() {
           }
         } else {
           setData(d);
-          if (d.activePix && !pixState) {
+          if (d.activePix && !pixLoadedRef.current) {
+            pixLoadedRef.current = true;
             setPixState(d.activePix);
           }
         }
@@ -116,7 +118,7 @@ function PagarCheckoutContent() {
         setSyncing(false);
       }
     },
-    [code, pixState]
+    [code]
   );
 
   useEffect(() => {
@@ -171,7 +173,8 @@ function PagarCheckoutContent() {
     if (!res.ok || !d.success) {
       const msg = d.error || 'Não foi possível aprovar o pagamento com este cartão. Revise os dados ou tente outro cartão.';
       setCardError(msg);
-      throw new Error(msg);
+      // Resolve sem re-throw para o Brick encerrar o loading limpo e manter nosso alerta amigável visível
+      return;
     }
 
     if (d.status === 'PAID') {
@@ -945,8 +948,8 @@ function PagarCheckoutContent() {
                         <TransparentPurchaseCardCheckout
                           publicKey={data.mpPublicKey}
                           amount={Number(data.grossAmount || data.netAmount || 0)}
-                          maxInstallments={Number(data.maxInstallments || 12)}
-                          itemTitle={String(data.descricao || 'Compra Benavera')}
+                          maxInstallments={Number(data.maxInstallments || 18)}
+                          fallbackCheckoutUrl={data.checkoutUrl}
                           onSubmitPayment={handleCardTransparentSubmit}
                         />
                       ) : (
