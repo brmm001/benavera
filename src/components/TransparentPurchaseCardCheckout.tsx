@@ -106,6 +106,7 @@ interface Props {
   amount: number;
   maxInstallments: number;
   fallbackCheckoutUrl?: string | null;
+  onSwitchToPix?: () => void;
   onSubmitPayment: (payload: TransparentCardSubmitPayload) => Promise<void>;
 }
 
@@ -114,6 +115,7 @@ export function TransparentPurchaseCardCheckout({
   amount,
   maxInstallments,
   fallbackCheckoutUrl,
+  onSwitchToPix,
   onSubmitPayment,
 }: Props) {
   const reactId = useId().replace(/:/g, '');
@@ -123,6 +125,7 @@ export function TransparentPurchaseCardCheckout({
 
   const [ready, setReady] = useState(false);
   const [criticalError, setCriticalError] = useState<string | null>(null);
+  const [binWarning, setBinWarning] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
 
   const fixedAmount = Number(Number(amount || 0).toFixed(2));
@@ -184,6 +187,7 @@ export function TransparentPurchaseCardCheckout({
               if (active) setReady(true);
             },
             onSubmit: async (formData: MpPurchaseCardFormData) => {
+              setBinWarning(false);
               const token = String(formData?.token || '').trim();
               const paymentMethodId = String(formData?.payment_method_id || '').trim();
               if (!token || !paymentMethodId) {
@@ -209,6 +213,11 @@ export function TransparentPurchaseCardCheckout({
             onError: (err: unknown) => {
               if (!active) return;
               const mpErr = (err && typeof err === 'object' ? err : {}) as MpBrickError;
+              const errText = `${mpErr.cause || ''} ${mpErr.message || ''}`.toLowerCase();
+              if (errText.includes('no_payment_method_for_provided_bin')) {
+                setBinWarning(true);
+                return;
+              }
               // Erros `non_critical` acontecem normalmente durante digitação/validação de campos — nunca desmontar o formulário!
               if (mpErr.type === 'non_critical' || !mpErr.type) {
                 console.warn('[MP CardPayment Brick non_critical]', mpErr.cause || mpErr.message || err);
@@ -368,6 +377,82 @@ export function TransparentPurchaseCardCheckout({
 
       {/* Container permanece SEMPRE montado no DOM para evitar erros nos Secure Fields */}
       <div id={containerId} />
+
+      {binWarning && (
+        <div
+          style={{
+            marginTop: '14px',
+            padding: '13px 15px',
+            borderRadius: '12px',
+            background: '#fffbeb',
+            border: '1px solid #fcd34d',
+            color: '#92400e',
+            fontSize: '12.5px',
+            lineHeight: 1.5,
+          }}
+        >
+          <div style={{ fontWeight: 800, marginBottom: '4px' }}>
+            Cartão não reconhecido para este formulário
+          </div>
+          <div style={{ marginBottom: '10px' }}>
+            Confira os números digitados. Este checkout aceita cartões de crédito reais <strong>Visa, Mastercard, Elo e Amex</strong> (cartões fictícios de teste, Hipercard ou somente débito não são aceitos neste formulário).
+          </div>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            {onSwitchToPix && (
+              <button
+                type="button"
+                onClick={onSwitchToPix}
+                style={{
+                  padding: '7px 12px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  background: '#059669',
+                  color: '#fff',
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  fontFamily: 'inherit',
+                }}
+              >
+                ⚡ Pagar via PIX instantâneo
+              </button>
+            )}
+            {fallbackCheckoutUrl && (
+              <a
+                href={fallbackCheckoutUrl}
+                style={{
+                  padding: '7px 12px',
+                  borderRadius: '8px',
+                  border: '1px solid #c7d2fe',
+                  background: '#eef2ff',
+                  color: '#4338ca',
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  textDecoration: 'none',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                }}
+              >
+                Usar checkout completo Mercado Pago
+                <ExternalLink size={12} />
+              </a>
+            )}
+          </div>
+        </div>
+      )}
+
+      {fallbackCheckoutUrl && !binWarning && ready && (
+        <div style={{ marginTop: '14px', textAlign: 'center', fontSize: '12px', color: '#64748b' }}>
+          Prefere usar outro meio ou sua conta Mercado Pago?{' '}
+          <a
+            href={fallbackCheckoutUrl}
+            style={{ color: '#4338ca', fontWeight: 700, textDecoration: 'underline' }}
+          >
+            Abrir checkout completo do Mercado Pago ↗
+          </a>
+        </div>
+      )}
     </div>
   );
 }

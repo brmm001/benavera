@@ -882,7 +882,7 @@ function PagarCheckoutContent() {
                           Bandeiras aceitas:
                         </span>
                         <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                          {['VISA', 'Mastercard', 'Elo', 'Amex', 'Hipercard'].map(brand => (
+                          {['VISA', 'Mastercard', 'Elo', 'Amex'].map(brand => (
                             <span
                               key={brand}
                               style={{
@@ -950,6 +950,7 @@ function PagarCheckoutContent() {
                           amount={Number(data.grossAmount || data.netAmount || 0)}
                           maxInstallments={Number(data.maxInstallments || 18)}
                           fallbackCheckoutUrl={data.checkoutUrl}
+                          onSwitchToPix={data.transparentPixEnabled ? handleSelectPixTab : undefined}
                           onSubmitPayment={handleCardTransparentSubmit}
                         />
                       ) : (
