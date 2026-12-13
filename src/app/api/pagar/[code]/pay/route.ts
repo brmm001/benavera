@@ -95,7 +95,7 @@ export async function POST(
       const token = String(body.token || '').trim();
       const paymentMethodId = String(body.paymentMethodId || '').trim().toLowerCase();
       const issuerId = body.issuerId ?? null;
-      const maxInst = Math.max(1, Math.min(12, Number(link.max_installments || 12)));
+      const maxInst = Math.max(1, Math.min(18, Number(link.max_installments || 18)));
       const installments = Math.max(1, Math.min(maxInst, Math.round(Number(body.installments || 1))));
 
       if (!token) {

@@ -91,32 +91,55 @@ export async function GET(request: NextRequest) {
       monthStart.setDate(1);
       monthStart.setHours(0, 0, 0, 0);
 
-      const stats = await sql`
-        SELECT
-          COUNT(*) as total_mes,
-          COALESCE(SUM(valor_financiado), 0) as volume_solicitado,
-          COALESCE(SUM(CASE WHEN status IN ('APPROVED', 'CONTRACT_SIGNED', 'PAYOUT_SCHEDULED', 'PAYOUT_COMPLETED', 'TREATMENT_RELEASED') THEN valor_financiado END), 0) as volume_aprovado,
-          COUNT(CASE WHEN status IN ('APPROVED', 'CONTRACT_SIGNED', 'PAYOUT_SCHEDULED', 'PAYOUT_COMPLETED', 'TREATMENT_RELEASED') THEN 1 END)::float / NULLIF(COUNT(*), 0) as taxa_aprovacao
-        FROM applications
-        WHERE clinic_id = ${clinicId} AND created_at >= ${monthStart.toISOString()}
-      `;
-
-      const recentApps = await sql`
-        SELECT a.*, p.nome as patient_nome, p.cpf as patient_cpf, u.name as creator_name
-        FROM applications a
-        LEFT JOIN patients p ON p.id = a.patient_id
-        LEFT JOIN users u ON u.id = a.created_by_user_id
-        WHERE a.clinic_id = ${clinicId}
-        ORDER BY a.created_at DESC LIMIT 10
-      `;
+      const [stats, recentApps, cardStatsRows, boletoStatsRows] = await Promise.all([
+        sql`
+          SELECT
+            COUNT(*) as total_mes,
+            COALESCE(SUM(valor_financiado), 0) as volume_solicitado,
+            COALESCE(SUM(CASE WHEN status IN ('APPROVED', 'CONTRACT_SIGNED', 'PAYOUT_SCHEDULED', 'PAYOUT_COMPLETED', 'TREATMENT_RELEASED') THEN valor_financiado END), 0) as volume_aprovado,
+            COUNT(CASE WHEN status IN ('APPROVED', 'CONTRACT_SIGNED', 'PAYOUT_SCHEDULED', 'PAYOUT_COMPLETED', 'TREATMENT_RELEASED') THEN 1 END)::float / NULLIF(COUNT(*), 0) as taxa_aprovacao
+          FROM applications
+          WHERE clinic_id = ${clinicId} AND created_at >= ${monthStart.toISOString()}
+        `,
+        sql`
+          SELECT a.*, p.nome as patient_nome, p.cpf as patient_cpf, u.name as creator_name
+          FROM applications a
+          LEFT JOIN patients p ON p.id = a.patient_id
+          LEFT JOIN users u ON u.id = a.created_by_user_id
+          WHERE a.clinic_id = ${clinicId}
+          ORDER BY a.created_at DESC LIMIT 10
+        `,
+        sql`
+          SELECT
+            COALESCE(SUM(net_amount) FILTER (WHERE status = 'PAID' AND paid_at >= ${monthStart.toISOString()}), 0) AS card_paid_month,
+            COALESCE(SUM(net_amount) FILTER (WHERE status = 'PAID' AND payout_status = 'PENDING_PAYOUT'), 0) AS card_pending_payout,
+            COALESCE(SUM(net_amount) FILTER (WHERE status = 'PAID' AND payout_status = 'PAID_OUT'), 0) AS card_paid_out
+          FROM card_payment_links
+          WHERE clinic_id = ${clinicId}::uuid
+        `.catch(() => [{ card_paid_month: 0, card_pending_payout: 0, card_paid_out: 0 }]),
+        sql`
+          SELECT
+            COALESCE(SUM(net_advance_amount) FILTER (WHERE status = 'PAID_OUT'), 0) AS boleto_ant_paid,
+            COALESCE(SUM(net_advance_amount) FILTER (WHERE status = 'APPROVED'), 0) AS boleto_ant_pending
+          FROM boleto_anticipations
+          WHERE clinic_id = ${clinicId}::uuid
+        `.catch(() => [{ boleto_ant_paid: 0, boleto_ant_pending: 0 }]),
+      ]);
 
       const s = stats[0];
+      const cs = cardStatsRows[0] || {};
+      const bs = boletoStatsRows[0] || {};
       return NextResponse.json({
         type: 'clinic',
         total_mes: Number(s?.total_mes || 0),
         volume_solicitado: Number(s?.volume_solicitado || 0),
         volume_aprovado: Number(s?.volume_aprovado || 0),
         taxa_aprovacao: Number(s?.taxa_aprovacao || 0),
+        cartao_link_recebido_mes: Number(cs.card_paid_month || 0),
+        cartao_link_a_receber: Number(cs.card_pending_payout || 0),
+        cartao_link_repassado: Number(cs.card_paid_out || 0),
+        boletos_antecipados_pago: Number(bs.boleto_ant_paid || 0),
+        boletos_antecipados_pendente: Number(bs.boleto_ant_pending || 0),
         recent_applications: recentApps.map(a => ({
           ...a,
           patient_cpf: String(a.patient_cpf || '').replace(/(\d{3})\.\d{3}\.\d{3}-(\d{2})/, '$1.***.***-$2'),

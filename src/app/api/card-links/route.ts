@@ -33,7 +33,7 @@ export async function GET(request: NextRequest) {
     const statusFilter = (sp.get('status') || '').trim().toUpperCase() || null;
     const clinicFilter = staff ? (sp.get('clinicId') || '').trim() || null : clinicId;
 
-    const [settings, rows, clinicsList] = await Promise.all([
+    const [settings, rows, aggRows, clinicsList] = await Promise.all([
       getCardLinkSettings(),
       sql`
         SELECT l.*, c.nome_fantasia AS clinic_nome, c.chave_pix AS clinic_chave_pix, c.banco AS clinic_banco
@@ -43,6 +43,21 @@ export async function GET(request: NextRequest) {
           AND (${statusFilter}::text IS NULL OR l.status = ${statusFilter})
         ORDER BY l.created_at DESC
         LIMIT 120
+      `,
+      sql`
+        SELECT
+          COUNT(*)::int AS total_links,
+          COUNT(*) FILTER (WHERE status = 'PAID')::int AS paid_count,
+          COALESCE(SUM(net_amount) FILTER (WHERE status = 'PAID'), 0) AS paid_net_total,
+          COALESCE(SUM(COALESCE(paid_amount, gross_amount)) FILTER (WHERE status = 'PAID'), 0) AS paid_gross_total,
+          COUNT(*) FILTER (WHERE status = 'PENDING')::int AS pending_count,
+          COALESCE(SUM(net_amount) FILTER (WHERE status = 'PENDING'), 0) AS pending_net_total,
+          COUNT(*) FILTER (WHERE status = 'PAID' AND payout_status = 'PENDING_PAYOUT')::int AS pending_payout_count,
+          COALESCE(SUM(net_amount) FILTER (WHERE status = 'PAID' AND payout_status = 'PENDING_PAYOUT'), 0) AS pending_payout_net,
+          COUNT(*) FILTER (WHERE status = 'PAID' AND payout_status = 'PAID_OUT')::int AS paid_out_count,
+          COALESCE(SUM(net_amount) FILTER (WHERE status = 'PAID' AND payout_status = 'PAID_OUT'), 0) AS paid_out_net
+        FROM card_payment_links
+        WHERE (${clinicFilter}::uuid IS NULL OR clinic_id = ${clinicFilter}::uuid)
       `,
       staff
         ? sql`SELECT id, nome_fantasia FROM clinics WHERE ativo = true ORDER BY nome_fantasia ASC LIMIT 200`
@@ -69,40 +84,25 @@ export async function GET(request: NextRequest) {
           clinicName: r.clinic_nome,
           descricao: String(r.descricao || ''),
           netAmount: Number(r.net_amount || 0),
-          maxInstallments: Number(r.max_installments || 12),
+          maxInstallments: Number(r.max_installments || 18),
           payUrl: publicUrl,
         }),
       };
     });
 
-    const stats = links.reduce(
-      (acc, item: any) => {
-        acc.totalLinks += 1;
-        if (item.status === 'PAID') {
-          acc.paidCount += 1;
-          acc.paidNetTotal += item.net_amount;
-          acc.paidGrossTotal += item.paid_amount || item.gross_amount;
-          if (item.payout_status === 'PENDING_PAYOUT') {
-            acc.pendingPayoutCount += 1;
-            acc.pendingPayoutNet += item.net_amount;
-          }
-        } else if (item.status === 'PENDING') {
-          acc.pendingCount += 1;
-          acc.pendingNetTotal += item.net_amount;
-        }
-        return acc;
-      },
-      {
-        totalLinks: 0,
-        paidCount: 0,
-        paidNetTotal: 0,
-        paidGrossTotal: 0,
-        pendingCount: 0,
-        pendingNetTotal: 0,
-        pendingPayoutCount: 0,
-        pendingPayoutNet: 0,
-      }
-    );
+    const agg = aggRows[0] || {};
+    const stats = {
+      totalLinks: Number(agg.total_links || 0),
+      paidCount: Number(agg.paid_count || 0),
+      paidNetTotal: Number(agg.paid_net_total || 0),
+      paidGrossTotal: Number(agg.paid_gross_total || 0),
+      pendingCount: Number(agg.pending_count || 0),
+      pendingNetTotal: Number(agg.pending_net_total || 0),
+      pendingPayoutCount: Number(agg.pending_payout_count || 0),
+      pendingPayoutNet: Number(agg.pending_payout_net || 0),
+      paidOutCount: Number(agg.paid_out_count || 0),
+      paidOutNet: Number(agg.paid_out_net || 0),
+    };
 
     return NextResponse.json(
       {

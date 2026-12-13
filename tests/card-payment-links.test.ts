@@ -145,7 +145,8 @@ describe('Cartão Parcelado via Link — Precificação e Gross-Up (Recebimento 
       benaveraTakeRatePercent: 0,
       maxInstallments: 21,
     });
-    assert.equal(mp.maxInstallments, 12);
+    assert.equal(mp.maxInstallments, 18);
+    assert.ok(mp.installmentPreview.some((p) => p.parcelas === 18));
 
     const ip = calculateCardLinkPricing({
       netAmount: 1000,

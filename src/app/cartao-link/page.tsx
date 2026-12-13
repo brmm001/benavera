@@ -47,7 +47,7 @@ export default function CartaoLinkClinicPage() {
   const [patientEmail, setPatientEmail] = useState('');
   const [descricao, setDescricao] = useState('');
   const [valorStr, setValorStr] = useState('');
-  const [maxInstallments, setMaxInstallments] = useState(12);
+  const [maxInstallments, setMaxInstallments] = useState(18);
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [createdResult, setCreatedResult] = useState<{
@@ -71,7 +71,8 @@ export default function CartaoLinkClinicPage() {
         setStats(d.stats || null);
         setPricingConfig(d.pricingConfig || null);
         if (d.pricingConfig?.maxInstallments) {
-          setMaxInstallments(prev => Math.min(prev, Number(d.pricingConfig.maxInstallments)));
+          const allowed = Number(d.pricingConfig.maxInstallments);
+          setMaxInstallments(prev => (prev > allowed ? allowed : allowed));
         }
       }
     } catch {
@@ -197,7 +198,7 @@ export default function CartaoLinkClinicPage() {
     marginBottom: '5px',
   };
 
-  const maxAllowed = Number(pricingConfig?.maxInstallments || 12);
+  const maxAllowed = Number(pricingConfig?.maxInstallments || 18);
   const installmentOptions = [1, 2, 3, 4, 6, 8, 10, 12, 15, 18, 21].filter(n => n <= maxAllowed);
 
   return (
@@ -227,14 +228,15 @@ export default function CartaoLinkClinicPage() {
       {stats && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '14px', marginBottom: '24px' }}>
           {[
-            { label: 'Total recebido líquido', val: fmtBrl(stats.paidNetTotal), color: '#059669' },
-            { label: 'Pagamentos confirmados', val: String(stats.paidCount), color: '#1c1d4c' },
-            { label: 'Links aguardando', val: `${stats.pendingCount} (${fmtBrl(stats.pendingNetTotal)})`, color: '#d97706' },
-            { label: 'Repasse PIX pendente', val: fmtBrl(stats.pendingPayoutNet), color: '#4f46e5' },
+            { label: 'Total vendido líquido', val: fmtBrl(stats.paidNetTotal), sub: `${stats.paidCount} pagamento(s) confirmado(s)`, color: '#059669' },
+            { label: 'Já repassado (PIX pago)', val: fmtBrl(stats.paidOutNet || 0), sub: `${stats.paidOutCount || 0} repasse(s) liquidado(s)`, color: '#047857' },
+            { label: 'Saldo a receber (PIX pendente)', val: fmtBrl(stats.pendingPayoutNet), sub: `${stats.pendingPayoutCount} aguardando repasse`, color: '#4f46e5' },
+            { label: 'Links aguardando cliente', val: fmtBrl(stats.pendingNetTotal), sub: `${stats.pendingCount} link(s) em aberto`, color: '#d97706' },
           ].map(k => (
             <div key={k.label} style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px 18px' }}>
               <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>{k.label}</div>
               <div style={{ fontSize: '20px', fontWeight: 800, color: k.color, marginTop: '4px' }}>{k.val}</div>
+              <div style={{ fontSize: '11.5px', color: '#94a3b8', marginTop: '2px' }}>{k.sub}</div>
             </div>
           ))}
         </div>

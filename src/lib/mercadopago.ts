@@ -513,7 +513,7 @@ export async function createMpCardPayment(
   if (!paymentMethodId) {
     throw new Error('Bandeira do cartão não identificada.');
   }
-  const installments = Math.max(1, Math.min(12, Math.round(Number(input.installments || 1))));
+  const installments = Math.max(1, Math.min(18, Math.round(Number(input.installments || 1))));
   const amount = Number(input.amount.toFixed(2));
   const docDigits = String(input.payerDocumentNumber || '').replace(/\D/g, '');
   const docType =

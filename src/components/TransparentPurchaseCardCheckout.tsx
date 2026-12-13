@@ -138,7 +138,7 @@ export function TransparentPurchaseCardCheckout({
 
         const mp = new window.MercadoPago(publicKey, { locale: 'pt-BR' });
         const bricks = mp.bricks();
-        const safeMax = Math.max(1, Math.min(12, Math.round(maxInstallments || 12)));
+        const safeMax = Math.max(1, Math.min(18, Math.round(maxInstallments || 18)));
 
         controller = await bricks.create('cardPayment', containerId, {
           initialization: {

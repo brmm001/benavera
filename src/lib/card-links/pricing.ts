@@ -42,15 +42,15 @@ export const CARD_LINK_PROVIDERS: readonly CardLinkProviderMeta[] = [
   },
   {
     id: 'mercadopago',
-    label: 'Mercado Pago (Checkout Pro)',
+    label: 'Mercado Pago (Checkout Transparente — até 18x)',
     shortLabel: 'Mercado Pago',
-    maxInstallments: 12,
+    maxInstallments: 18,
     nativeFeePassThrough: false,
     settlementLabel: 'Na hora (D0) / D+14 / D+30',
     defaultMdrPercent: 4.98,
     defaultFixedFeeBrl: 0,
     description:
-      'Já conectado na Benavera. Comprador paga os juros do parcelamento e o gross-up automático absorve a taxa base (MDR) para cair 100% líquido.',
+      'Já conectado na Benavera com Checkout Transparente (Cartão até 18x + PIX). Comprador paga os juros do parcelamento e o gross-up automático absorve a taxa base (MDR) para cair 100% líquido.',
     envHint: 'MERCADOPAGO_ACCESS_TOKEN (já configurado)',
   },
   {

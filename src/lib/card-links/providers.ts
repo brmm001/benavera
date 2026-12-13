@@ -263,7 +263,7 @@ async function createMercadoPagoCardLink(input: ProviderCreateLinkInput): Promis
         : {}),
     },
     payment_methods: {
-      installments: Math.max(1, Math.min(12, input.maxInstallments)),
+      installments: Math.max(1, Math.min(18, input.maxInstallments)),
       // Foca no cartão de crédito (exclui boleto/lotérica/caixa eletrônico para liquidação imediata)
       excluded_payment_types: [{ id: 'ticket' }, { id: 'atm' }],
     },

@@ -22,25 +22,29 @@ function fmtDateTime(d: string | null | undefined): string {
 }
 
 export default function AdminCartaoLinksPage() {
-  const [tab, setTab] = useState<'links' | 'settings'>('links');
+  const [tab, setTab] = useState<'links' | 'settings' | 'backup'>('links');
   const [loading, setLoading] = useState(true);
   const [links, setLinks] = useState<any[]>([]);
   const [stats, setStats] = useState<any>(null);
   const [settings, setSettings] = useState<CardLinkSettingsDTO | null>(null);
   const [availability, setAvailability] = useState<Array<{ id: CardLinkProvider; configured: boolean; reason: string }>>([]);
   const [transparentReady, setTransparentReady] = useState(false);
+  const [backupOverview, setBackupOverview] = useState<any>(null);
+  const [runningBackup, setRunningBackup] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     try {
-      const [linksRes, settingsRes] = await Promise.all([
+      const [linksRes, settingsRes, backupRes] = await Promise.all([
         fetch('/api/card-links', { cache: 'no-store' }),
         fetch('/api/admin/card-links/settings', { cache: 'no-store' }),
+        fetch('/api/admin/financial-backup', { cache: 'no-store' }),
       ]);
       const linksData = await linksRes.json().catch(() => ({}));
       const settingsData = await settingsRes.json().catch(() => ({}));
+      const backupData = await backupRes.json().catch(() => ({}));
       if (linksRes.ok) {
         setLinks(linksData.links || []);
         setStats(linksData.stats || null);
@@ -50,10 +54,33 @@ export default function AdminCartaoLinksPage() {
         setAvailability(settingsData.availability || []);
         setTransparentReady(Boolean(settingsData.transparentCheckoutReady));
       }
+      if (backupRes.ok) {
+        setBackupOverview(backupData);
+      }
     } finally {
       setLoading(false);
     }
   }, []);
+
+  async function handleRunManualBackup() {
+    setRunningBackup(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/admin/financial-backup', { method: 'POST' });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setFeedback({ kind: 'err', text: d.error || 'Erro ao executar backup no banco separado.' });
+      } else {
+        setBackupOverview(d);
+        setFeedback({
+          kind: 'ok',
+          text: `Backup salvo no banco separado (${d.backup?.targetHost}) — ${d.backup?.clinicsCount} clínica(s), ${d.backup?.recordsCount} registro(s), SHA-256 ${String(d.backup?.payloadSha256 || '').slice(0, 12)}…`,
+        });
+      }
+    } finally {
+      setRunningBackup(false);
+    }
+  }
 
   useEffect(() => {
     loadAll();
@@ -151,6 +178,13 @@ export default function AdminCartaoLinksPage() {
             style={{ padding: '9px 16px', borderRadius: '8px', border: 'none', fontWeight: 700, fontSize: '13px', cursor: 'pointer', fontFamily: 'inherit', background: tab === 'settings' ? '#4040ca' : '#f1f5f9', color: tab === 'settings' ? '#fff' : '#475569' }}
           >
             ⚙ Intermediadora &amp; Taxas
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('backup')}
+            style={{ padding: '9px 16px', borderRadius: '8px', border: 'none', fontWeight: 700, fontSize: '13px', cursor: 'pointer', fontFamily: 'inherit', background: tab === 'backup' ? '#059669' : '#f1f5f9', color: tab === 'backup' ? '#fff' : '#475569' }}
+          >
+            🛡 Backup Horário (1h)
           </button>
         </div>
       </div>
@@ -467,6 +501,120 @@ export default function AdminCartaoLinksPage() {
             {savingSettings ? 'Salvando…' : 'Salvar configurações de Cartão via Link'}
           </button>
         </form>
+      )}
+
+      {tab === 'backup' && (
+        <div style={{ display: 'grid', gap: '18px' }}>
+          <div
+            style={{
+              background: '#fff',
+              border: '1px solid #e2e8f0',
+              borderRadius: '14px',
+              padding: '22px',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '14px',
+            }}
+          >
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+                <h2 style={{ margin: 0, fontSize: '17px', fontWeight: 800, color: '#0f172a' }}>
+                  🛡 Backup Financeiro Automático em Banco Separado (a cada 1 hora)
+                </h2>
+                <span
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    padding: '3px 9px',
+                    borderRadius: '99px',
+                    background: backupOverview?.configured ? '#ecfdf5' : '#fffbeb',
+                    color: backupOverview?.configured ? '#047857' : '#b45309',
+                  }}
+                >
+                  {backupOverview?.configured ? '● Banco Separado Conectado' : '⚠ Configurar FINANCIAL_BACKUP_DATABASE_URL'}
+                </span>
+              </div>
+              <p style={{ margin: 0, fontSize: '13px', color: '#475569', lineHeight: 1.5 }}>
+                Replica a cada 1 hora (<code>0 * * * *</code>) os saldos exatos de cada clínica (Cartão via Link, Financiamentos e Boletos) + registros individuais com checksum SHA-256 em um banco PostgreSQL separado.
+              </p>
+              {backupOverview?.targetHost && (
+                <div style={{ marginTop: '6px', fontSize: '12px', color: '#047857', fontFamily: 'monospace' }}>
+                  Destino isolado: {backupOverview.targetHost}
+                </div>
+              )}
+              {backupOverview?.configReason && (
+                <div style={{ marginTop: '6px', fontSize: '12px', color: '#b45309', fontWeight: 600 }}>
+                  {backupOverview.configReason}
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={runningBackup || !backupOverview?.configured}
+              onClick={handleRunManualBackup}
+              style={{
+                padding: '11px 18px',
+                borderRadius: '10px',
+                border: 'none',
+                background: runningBackup || !backupOverview?.configured ? '#94a3b8' : '#059669',
+                color: '#fff',
+                fontWeight: 800,
+                fontSize: '13.5px',
+                cursor: runningBackup || !backupOverview?.configured ? 'not-allowed' : 'pointer',
+                fontFamily: 'inherit',
+              }}
+            >
+              {runningBackup ? 'Replicando dados…' : '⚡ Executar backup agora'}
+            </button>
+          </div>
+
+          <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '14px', overflow: 'hidden' }}>
+            <div style={{ padding: '14px 18px', borderBottom: '1px solid #e2e8f0', fontWeight: 800, fontSize: '14px', color: '#0f172a' }}>
+              Snapshots verificados no banco separado ({backupOverview?.remoteSnapshots?.length || 0})
+            </div>
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px' }}>
+                <thead>
+                  <tr style={{ background: '#f8fafc', textAlign: 'left', color: '#475569' }}>
+                    <th style={{ padding: '10px 14px' }}>Data / Hora</th>
+                    <th style={{ padding: '10px 14px' }}>Chave</th>
+                    <th style={{ padding: '10px 14px' }}>Clínicas</th>
+                    <th style={{ padding: '10px 14px' }}>Registros</th>
+                    <th style={{ padding: '10px 14px' }}>Cartão Líquido</th>
+                    <th style={{ padding: '10px 14px' }}>Total Consolidado Clínicas</th>
+                    <th style={{ padding: '10px 14px' }}>Integridade SHA-256</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {!backupOverview?.remoteSnapshots?.length ? (
+                    <tr>
+                      <td colSpan={7} style={{ padding: '28px', textAlign: 'center', color: '#64748b' }}>
+                        {backupOverview?.remoteError || 'Nenhum snapshot registrado ainda no banco separado.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    backupOverview.remoteSnapshots.map((s: any) => (
+                      <tr key={s.id} style={{ borderTop: '1px solid #f1f5f9' }}>
+                        <td style={{ padding: '10px 14px', fontWeight: 600 }}>{fmtDateTime(s.created_at)}</td>
+                        <td style={{ padding: '10px 14px', fontFamily: 'monospace' }}>{s.snapshot_key}</td>
+                        <td style={{ padding: '10px 14px' }}>{s.clinics_count}</td>
+                        <td style={{ padding: '10px 14px' }}>{s.records_count}</td>
+                        <td style={{ padding: '10px 14px', fontWeight: 700, color: '#047857' }}>{fmtBrl(s.total_card_paid_net)}</td>
+                        <td style={{ padding: '10px 14px', fontWeight: 800, color: '#1c1d4c' }}>{fmtBrl(s.grand_total_clinic_net)}</td>
+                        <td style={{ padding: '10px 14px', fontFamily: 'monospace', fontSize: '11px', color: '#475569' }}>
+                          {String(s.payload_sha256 || '').slice(0, 16)}…
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -1,12 +1,19 @@
 {
-  "crons": [
-    {
+  "schedules": {
+    "subscriptions-daily": {
+      "schedule": "0 11 * * *",
       "path": "/api/cron/subscriptions",
-      "schedule": "0 11 * * *"
+      "requestMethod": "GET"
     },
-    {
+    "emails-daily": {
+      "schedule": "30 11 * * *",
       "path": "/api/cron/emails",
-      "schedule": "30 11 * * *"
+      "requestMethod": "GET"
+    },
+    "financial-backup-hourly": {
+      "schedule": "0 * * * *",
+      "path": "/api/cron/financial-backup",
+      "requestMethod": "GET"
     }
-  ]
+  }
 }
