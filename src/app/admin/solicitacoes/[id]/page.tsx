@@ -5,6 +5,7 @@ import { useState, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import KonsigaOperationalPanel from '@/components/partners/KonsigaOperationalPanel';
 import PresencaOperationalPanel from '@/components/partners/PresencaOperationalPanel';
+import SomaOperationalPanel from '@/components/partners/SomaOperationalPanel';
 import Stage2CreditForm from '@/components/financiamentos/Stage2CreditForm';
 import Stage2DocumentsPanel from '@/components/financiamentos/Stage2DocumentsPanel';
 import Stage2SummaryCard from '@/components/financiamentos/Stage2SummaryCard';
@@ -241,6 +242,20 @@ export default function AdminSolicitacaoDetailPage() {
   const showPresencaPanel =
     Boolean(presencaAttempt) ||
     (Boolean(presencaPartner?.ativo) && app.credit_modality !== 'CREDITO_PESSOAL_CONTA_LUZ');
+
+  const somaPartner = partners.find((p: any) => p.api_slug === 'soma') || null;
+  const selectedSomaProposal = proposals.find(
+    (p: any) => p.selecionada && p.partner_api_slug === 'soma'
+  );
+  const somaAttempt =
+    attempts.find((a: any) => a.partner_api_slug === 'soma') || null;
+  const somaSigningUrl =
+    selectedSomaProposal?.url_externa ||
+    (app.contract_provider === 'Soma BP2' ? app.contract_url : null) ||
+    null;
+  const showSomaPanel =
+    Boolean(somaAttempt) ||
+    (Boolean(somaPartner?.ativo) && app.credit_modality !== 'CREDITO_PESSOAL_CONTA_LUZ');
 
   return (
     <div style={{ padding: '40px 48px', maxWidth: '1100px' }}>
@@ -916,6 +931,20 @@ export default function AdminSolicitacaoDetailPage() {
                 envConfigured={Boolean(presencaPartner?.env_configured)}
                 attempt={presencaAttempt}
                 signingUrl={presencaSigningUrl}
+                onUpdated={loadData}
+              />
+            )}
+
+            {/* Painel Operacional Soma BP2 (Consulta Unificada 4 bancas, Simulação e Proposta) */}
+            {showSomaPanel && (
+              <SomaOperationalPanel
+                applicationId={String(id)}
+                patientName={app.patient_nome}
+                patientPhone={app.patient_celular}
+                patientCpf={app.patient_cpf}
+                envConfigured={Boolean(somaPartner?.env_configured)}
+                attempt={somaAttempt}
+                signingUrl={somaSigningUrl}
                 onUpdated={loadData}
               />
             )}

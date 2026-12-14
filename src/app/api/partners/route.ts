@@ -4,6 +4,7 @@ import { getSession, hasPermission, isBenaveraStaff } from '@/lib/auth';
 import { sql } from '@/lib/benavera-db';
 import { getAdapter } from '@/lib/partners/registry';
 import { getPresencaEnvStatus } from '@/lib/partners/presenca';
+import { getSomaEnvStatus } from '@/lib/partners/soma';
 
 function getWebhookInfo(apiSlug: string | null): { path: string | null; authConfigured: boolean } {
   if (apiSlug === 'konsiga') {
@@ -22,6 +23,13 @@ function getWebhookInfo(apiSlug: string | null): { path: string | null; authConf
   }
   if (apiSlug === 'presenca') {
     const status = getPresencaEnvStatus();
+    return {
+      path: status.webhookPath,
+      authConfigured: status.webhookConfigured,
+    };
+  }
+  if (apiSlug === 'soma') {
+    const status = getSomaEnvStatus();
     return {
       path: status.webhookPath,
       authConfigured: status.webhookConfigured,
@@ -46,15 +54,17 @@ export async function GET(_request: NextRequest) {
       const adapter = getAdapter(apiSlug);
       const webhook = getWebhookInfo(apiSlug);
       const presencaEnv = apiSlug === 'presenca' ? getPresencaEnvStatus() : null;
+      const somaEnv = apiSlug === 'soma' ? getSomaEnvStatus() : null;
+      const envMeta = presencaEnv || somaEnv;
       return {
         ...row,
         env_configured: adapter ? adapter.isConfigured() : false,
         webhook_path: webhook.path,
         webhook_configured: webhook.authConfigured,
-        ...(presencaEnv
+        ...(envMeta
           ? {
-              env_environment: presencaEnv.environment,
-              env_items: presencaEnv.items,
+              env_environment: envMeta.environment,
+              env_items: envMeta.items,
             }
           : {}),
       };

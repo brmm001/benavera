@@ -10,6 +10,9 @@ import { maskCpf } from './http';
 import { getKonsigaSignatureLink, resolveClinicCnpj } from './konsiga';
 import { getPresencaFormalizationLink, sanitizePresencaHttpsUrl } from './presenca';
 import { parsePresencaWebhookPayload } from './presenca-webhook';
+import { mapSomaSimulacoesToHubOffers, sanitizeSomaHttpsUrl, type SomaSimulacao } from './soma';
+import { getSomaConsultaStatusMeta, getSomaJornadaStatusMeta } from './soma-catalogs';
+import { parseSomaWebhookPayload } from './soma-webhook';
 import { getAdapter } from './registry';
 import type { HubApplicant, PartnerStatus } from './types';
 
@@ -229,6 +232,7 @@ export async function quoteAllPartners(
     Number(process.env.PARCELEX_TIMEOUT_MS),
     Number(process.env.KONSIGA_TIMEOUT_MS || (eligible.some(e => e.apiSlug === 'konsiga') ? 15000 : 0)),
     Number(process.env.PRESENCA_TIMEOUT_MS || (eligible.some(e => e.apiSlug === 'presenca') ? 15000 : 0)),
+    Number(process.env.SOMA_TIMEOUT_MS || (eligible.some(e => e.apiSlug === 'soma') ? 15000 : 0)),
   ].filter(v => Number.isFinite(v) && v >= 1000 && v <= 60000);
   const hubTimeoutMs = Math.max(...timeoutCandidates);
 
@@ -466,7 +470,7 @@ export async function authorizeProposal(
         ? authRes.redirectUrl
           ? 'ASSINATURA_DISPONIVEL'
           : 'PROPOSTA_INICIAL_ENVIADA'
-        : slug === 'presenca'
+        : slug === 'presenca' || slug === 'soma'
           ? authRes.redirectUrl
             ? 'ASSINATURA_DISPONIVEL'
             : 'AGUARDANDO_LINK_FORMALIZACAO'
@@ -477,7 +481,9 @@ export async function authorizeProposal(
         ? 'Konsiga'
         : slug === 'presenca'
           ? 'Presença Bank'
-          : slug;
+          : slug === 'soma'
+            ? 'Soma BP2'
+            : slug;
 
     if (row.funding_attempt_id) {
       await sql`
@@ -769,6 +775,57 @@ async function applyPartnerStatus(
     }
   }
 
+  // Para Soma BP2: capturar automaticamente o link de assinatura (proLinkAssinatura)
+  if (slug === 'soma') {
+    const existingProp = await sql`
+      SELECT id, url_externa
+      FROM proposals
+      WHERE application_id = ${applicationId}
+        AND (funding_attempt_id = ${attemptId} OR (partner_id = ${partnerId} AND selecionada = true))
+      ORDER BY selecionada DESC, created_at DESC
+      LIMIT 1
+    `;
+    signingUrl = existingProp[0]?.url_externa ? String(existingProp[0].url_externa) : null;
+
+    const candidateLink = sanitizeSomaHttpsUrl(
+      typeof statusInfo.raw?.proLinkAssinatura === 'string'
+        ? statusInfo.raw.proLinkAssinatura
+        : null
+    );
+
+    if (candidateLink && candidateLink !== signingUrl) {
+      signingUrl = candidateLink;
+      if (existingProp[0]?.id) {
+        await sql`
+          UPDATE proposals
+          SET url_externa = ${candidateLink}
+          WHERE id = ${String(existingProp[0].id)}
+        `;
+      }
+      await sql`
+        UPDATE applications
+        SET
+          contract_url = ${candidateLink},
+          contract_provider = COALESCE(contract_provider, 'Soma BP2'),
+          contract_id = COALESCE(contract_id, ${txId}),
+          contract_status = CASE
+            WHEN contract_status = 'SIGNED' THEN contract_status
+            ELSE 'SENT'::contract_status
+          END,
+          updated_at = NOW()
+        WHERE id = ${applicationId}
+      `;
+      await systemTransition(applicationId, 'CONTRACT_SENT', 'PARTNER_CONTRACT_LINK_READY', {
+        partner: slug,
+        transactionId: txId,
+      });
+    }
+
+    if (signingUrl && (!derivedStep || derivedStep === 'AGUARDANDO_LINK_FORMALIZACAO')) {
+      derivedStep = 'ASSINATURA_DISPONIVEL';
+    }
+  }
+
   await sql`
     UPDATE funding_attempts
     SET
@@ -824,7 +881,7 @@ async function applyPartnerStatus(
 
     if (
       (slug === 'konsiga' && externalUpper === 'CREDITO EFETUADO NA CONTA INFORMADA') ||
-      (slug === 'presenca' && Boolean(statusInfo.raw?.isDisbursed))
+      ((slug === 'presenca' || slug === 'soma') && Boolean(statusInfo.raw?.isDisbursed))
     ) {
       await logEvent({
         applicationId,
@@ -1296,4 +1353,328 @@ export async function handlePresencaWebhook(
     `;
     return { ok: true, kind: parsed.kind };
   }
+}
+
+/**
+ * Processa webhooks oficiais da Soma BP2 v2.2.0:
+ *  - PROPOSTA_STATUS_ALTERADO (revalida via GET /v2/privado/externo/propostas/{proId})
+ *  - JORNADA_STATUS_ALTERADO  (atualiza Consulta Unificada, etapas, margem e simulações)
+ *  - CONSULTA_STATUS_ALTERADO (atualiza consulta direta por bancarizadora)
+ *  - NOTIFICACAO_STATUS_ALTERADO (auditoria)
+ */
+export async function handleSomaWebhook(
+  rawBody: string
+): Promise<{ ok: boolean; duplicate?: boolean; kind?: string }> {
+  const slug = 'soma';
+  const parsed = parseSomaWebhookPayload(rawBody);
+  const bodyHash = createHash('sha256').update(rawBody, 'utf8').digest('hex');
+
+  if (parsed.kind === 'invalid') {
+    const actionLabel = parsed.reason === 'invalid_json' ? 'INVALID_JSON' : 'INVALID_SCHEMA';
+    await sql`
+      INSERT INTO partner_webhook_events (partner_slug, dedupe_key, action, error)
+      VALUES (${slug}, ${bodyHash}, ${actionLabel}, ${parsed.reason})
+      ON CONFLICT (partner_slug, dedupe_key) DO NOTHING
+    `;
+    return { ok: true, kind: 'invalid' };
+  }
+
+  // Idempotência oficial pelo `id` único do evento (prefixo evt_)
+  const dedupeKey = createHash('sha256').update(parsed.eventId, 'utf8').digest('hex');
+
+  if (parsed.kind === 'PROPOSTA_STATUS_ALTERADO') {
+    const txId = parsed.proId;
+    const safePayload = {
+      eventId: parsed.eventId,
+      kind: parsed.kind,
+      proId: txId,
+      proStatusId: parsed.proStatusId,
+      proStatusNome: parsed.proStatusNome,
+      hasLinkAssinatura: Boolean(parsed.proLinkAssinatura),
+      proMotivoCancelamento: parsed.proMotivoCancelamento,
+    };
+
+    const inserted = await sql`
+      INSERT INTO partner_webhook_events (
+        partner_slug, dedupe_key, external_transaction_id, action, payload
+      ) VALUES (
+        ${slug}, ${dedupeKey}, ${txId}, ${parsed.proStatusNome.slice(0, 80)}, ${JSON.stringify(safePayload)}::jsonb
+      )
+      ON CONFLICT (partner_slug, dedupe_key) DO NOTHING
+      RETURNING id
+    `;
+    if (!inserted[0]) return { ok: true, duplicate: true, kind: parsed.kind };
+    const eventId = String(inserted[0].id);
+
+    const attemptRows = await sql`
+      SELECT fa.id AS attempt_id, fa.application_id, fa.partner_id
+      FROM funding_attempts fa
+      JOIN financial_partners fp ON fp.id = fa.partner_id
+      WHERE (fa.external_transaction_id = ${txId} OR fa.external_id = ${txId})
+        AND fp.api_slug = 'soma'
+      LIMIT 1
+    `;
+
+    if (!attemptRows[0]) {
+      await sql`
+        UPDATE partner_webhook_events
+        SET error = 'unknown proId', processed_at = NOW()
+        WHERE id = ${eventId}
+      `;
+      return { ok: true, kind: parsed.kind };
+    }
+
+    const attemptId = String(attemptRows[0].attempt_id);
+    const applicationId = String(attemptRows[0].application_id);
+    const partnerId = String(attemptRows[0].partner_id);
+
+    try {
+      const adapter = getAdapter(slug);
+      if (!adapter || !adapter.isConfigured()) {
+        await sql`
+          UPDATE partner_webhook_events
+          SET error = 'adapter not configured', processed_at = NOW()
+          WHERE id = ${eventId}
+        `;
+        return { ok: true, kind: parsed.kind };
+      }
+
+      const statusInfo = await adapter.getStatus(txId);
+      if (parsed.proLinkAssinatura && !statusInfo.raw?.proLinkAssinatura) {
+        statusInfo.raw = { ...statusInfo.raw, proLinkAssinatura: parsed.proLinkAssinatura };
+      }
+
+      await applyPartnerStatus(
+        { applicationId, attemptId, partnerId, slug, txId },
+        statusInfo
+      );
+
+      await sql`UPDATE partner_webhook_events SET processed_at = NOW() WHERE id = ${eventId}`;
+      return { ok: true, kind: parsed.kind };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message.slice(0, 300) : 'Erro ao processar webhook Soma';
+      await sql`UPDATE partner_webhook_events SET error = ${errMsg} WHERE id = ${eventId}`;
+      return { ok: true, kind: parsed.kind };
+    }
+  }
+
+  if (parsed.kind === 'JORNADA_STATUS_ALTERADO') {
+    const safePayload = {
+      eventId: parsed.eventId,
+      kind: parsed.kind,
+      jornadaId: parsed.jornadaId,
+      statusId: parsed.statusId,
+      statusNome: parsed.statusNome,
+      bancaElegivel: parsed.bancaElegivel,
+      margemDisponivel: parsed.margemDisponivel,
+      simulacoesCount: parsed.simulacoes.length,
+    };
+
+    const inserted = await sql`
+      INSERT INTO partner_webhook_events (
+        partner_slug, dedupe_key, external_transaction_id, action, payload
+      ) VALUES (
+        ${slug}, ${dedupeKey}, ${parsed.jornadaId}, ${`JORNADA_${parsed.statusNome}`.slice(0, 80)},
+        ${JSON.stringify(safePayload)}::jsonb
+      )
+      ON CONFLICT (partner_slug, dedupe_key) DO NOTHING
+      RETURNING id
+    `;
+    if (!inserted[0]) return { ok: true, duplicate: true, kind: parsed.kind };
+    const eventId = String(inserted[0].id);
+
+    const attemptRows = await sql`
+      SELECT fa.id AS attempt_id, fa.application_id, fa.partner_id, fa.resposta, a.entrada
+      FROM funding_attempts fa
+      JOIN financial_partners fp ON fp.id = fa.partner_id
+      JOIN applications a ON a.id = fa.application_id
+      WHERE fp.api_slug = 'soma'
+        AND fa.external_id = ${parsed.jornadaId}
+      LIMIT 1
+    `;
+
+    if (!attemptRows[0]) {
+      await sql`
+        UPDATE partner_webhook_events
+        SET error = 'unknown jornadaId', processed_at = NOW()
+        WHERE id = ${eventId}
+      `;
+      return { ok: true, kind: parsed.kind };
+    }
+
+    const attemptId = String(attemptRows[0].attempt_id);
+    const applicationId = String(attemptRows[0].application_id);
+    const partnerId = String(attemptRows[0].partner_id);
+    const entrada = Number(attemptRows[0].entrada ?? 0);
+    const existingResp =
+      attemptRows[0].resposta && typeof attemptRows[0].resposta === 'object'
+        ? (attemptRows[0].resposta as Record<string, unknown>)
+        : {};
+
+    const meta = getSomaJornadaStatusMeta(parsed.statusId, parsed.statusNome);
+    const mergedResp = {
+      ...existingResp,
+      mode: 'jornada',
+      jornadaId: parsed.jornadaId,
+      jornada: parsed.rawDados,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const attemptStatus =
+      parsed.statusId === 2
+        ? 'PRE_APPROVED'
+        : parsed.statusId === 4
+          ? 'APPROVED'
+          : parsed.statusId === 5
+            ? 'REJECTED'
+            : parsed.statusId === 8
+              ? 'ABANDONED'
+              : parsed.statusId === 9
+                ? 'CANCELLED'
+                : 'PENDING';
+
+    await sql`
+      UPDATE funding_attempts
+      SET
+        status = ${attemptStatus},
+        external_status = ${parsed.statusNome},
+        external_step = ${meta.step},
+        resposta = ${JSON.stringify(mergedResp)}::jsonb,
+        responded_at = COALESCE(responded_at, NOW()),
+        updated_at = NOW()
+      WHERE id = ${attemptId}::uuid
+    `;
+
+    if (parsed.simulacoes.length > 0) {
+      const offers = mapSomaSimulacoesToHubOffers(parsed.simulacoes as SomaSimulacao[], {
+        mode: 'jornada',
+        parentId: parsed.jornadaId,
+        entrada,
+      });
+      if (offers.length > 0) {
+        await sql`
+          UPDATE proposals
+          SET ativa = false
+          WHERE application_id = ${applicationId}::uuid
+            AND funding_attempt_id = ${attemptId}::uuid
+            AND selecionada = false
+        `;
+        for (const offer of offers) {
+          const validadeAt = new Date(Date.now() + (offer.validadeHoras || 12) * 3600 * 1000).toISOString();
+          await sql`
+            INSERT INTO proposals (
+              application_id, partner_id, funding_attempt_id,
+              valor_financiado, entrada, parcelas, valor_parcela,
+              taxa_mensal, cet_anual, valor_total, validade,
+              external_option_id, ativa
+            ) VALUES (
+              ${applicationId}::uuid, ${partnerId}::uuid, ${attemptId}::uuid,
+              ${offer.valorFinanciado}, ${offer.entrada}, ${offer.parcelas}, ${offer.valorParcela},
+              ${offer.taxaMensal ?? null}, ${offer.cetAnual ?? null}, ${offer.valorTotal}, ${validadeAt},
+              ${offer.externalOptionId}, true
+            )
+          `;
+        }
+      }
+    }
+
+    await logEvent({
+      applicationId,
+      actorType: 'SYSTEM',
+      event: 'SOMA_JORNADA_UPDATED',
+      metadata: {
+        partner: slug,
+        jornadaId: parsed.jornadaId,
+        statusId: parsed.statusId,
+        statusNome: parsed.statusNome,
+        bancaElegivel: parsed.bancaElegivel,
+        margemDisponivel: parsed.margemDisponivel,
+      },
+    });
+
+    await sql`UPDATE partner_webhook_events SET processed_at = NOW() WHERE id = ${eventId}`;
+    return { ok: true, kind: parsed.kind };
+  }
+
+  if (parsed.kind === 'CONSULTA_STATUS_ALTERADO') {
+    const safePayload = {
+      eventId: parsed.eventId,
+      kind: parsed.kind,
+      conId: parsed.conId,
+      conBancarizadora: parsed.conBancarizadora,
+      conStatusId: parsed.conStatusId,
+      conStatusNome: parsed.conStatusNome,
+      conMargemDisponivel: parsed.conMargemDisponivel,
+    };
+
+    const inserted = await sql`
+      INSERT INTO partner_webhook_events (
+        partner_slug, dedupe_key, external_transaction_id, action, payload
+      ) VALUES (
+        ${slug}, ${dedupeKey}, ${parsed.conId}, ${`CONSULTA_${parsed.conStatusNome}`.slice(0, 80)},
+        ${JSON.stringify(safePayload)}::jsonb
+      )
+      ON CONFLICT (partner_slug, dedupe_key) DO NOTHING
+      RETURNING id
+    `;
+    if (!inserted[0]) return { ok: true, duplicate: true, kind: parsed.kind };
+    const eventId = String(inserted[0].id);
+
+    const attemptRows = await sql`
+      SELECT fa.id AS attempt_id, fa.application_id, fa.resposta
+      FROM funding_attempts fa
+      JOIN financial_partners fp ON fp.id = fa.partner_id
+      WHERE fp.api_slug = 'soma'
+        AND fa.external_id = ${parsed.conId}
+      LIMIT 1
+    `;
+
+    if (attemptRows[0]) {
+      const attemptId = String(attemptRows[0].attempt_id);
+      const applicationId = String(attemptRows[0].application_id);
+      const existingResp =
+        attemptRows[0].resposta && typeof attemptRows[0].resposta === 'object'
+          ? (attemptRows[0].resposta as Record<string, unknown>)
+          : {};
+      const meta = getSomaConsultaStatusMeta(parsed.conStatusId, parsed.conStatusNome);
+
+      await sql`
+        UPDATE funding_attempts
+        SET
+          external_status = ${parsed.conStatusNome},
+          external_step = ${meta.step},
+          resposta = ${JSON.stringify({ ...existingResp, consulta: parsed.rawDados })}::jsonb,
+          updated_at = NOW()
+        WHERE id = ${attemptId}::uuid
+      `;
+
+      await logEvent({
+        applicationId,
+        actorType: 'SYSTEM',
+        event: 'SOMA_CONSULTA_UPDATED',
+        metadata: {
+          partner: slug,
+          conId: parsed.conId,
+          conStatusNome: parsed.conStatusNome,
+          conMargemDisponivel: parsed.conMargemDisponivel,
+        },
+      });
+    }
+
+    await sql`UPDATE partner_webhook_events SET processed_at = NOW() WHERE id = ${eventId}`;
+    return { ok: true, kind: parsed.kind };
+  }
+
+  // NOTIFICACAO_STATUS_ALTERADO — apenas auditoria idempotente
+  await sql`
+    INSERT INTO partner_webhook_events (
+      partner_slug, dedupe_key, external_transaction_id, action, payload, processed_at
+    ) VALUES (
+      ${slug}, ${dedupeKey}, ${parsed.notPropostaId || parsed.notId}, 'NOTIFICACAO_STATUS_ALTERADO',
+      ${JSON.stringify({ notId: parsed.notId, status: parsed.notStatusNome, canal: parsed.notCanal })}::jsonb,
+      NOW()
+    )
+    ON CONFLICT (partner_slug, dedupe_key) DO NOTHING
+  `;
+  return { ok: true, kind: parsed.kind };
 }

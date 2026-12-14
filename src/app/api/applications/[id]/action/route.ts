@@ -32,6 +32,17 @@ import {
   runPresencaFgtsSimulationForApplication,
 } from '@/lib/partners/presenca';
 import type { PresencaFormaCredito } from '@/lib/partners/presenca-catalogs';
+import {
+  cancelSomaProposal,
+  createSomaProposalForApplication,
+  exploreSomaNextBank,
+  refreshSomaJourneyForApplication,
+  resolveSomaAttemptByApplication,
+  simulateSomaForApplication,
+  SomaApiError,
+  startSomaJourneyForApplication,
+} from '@/lib/partners/soma';
+import type { SomaBancarizadora, SomaTipoCalculo } from '@/lib/partners/soma-catalogs';
 import { sql, type InternalDecision, type ApplicationStatus } from '@/lib/benavera-db';
 import { notifyApplicationStatusEmails } from '@/lib/email-reports';
 
@@ -555,6 +566,297 @@ export async function POST(
           return NextResponse.json(result, { status: 400 });
         }
         return NextResponse.json(result);
+      }
+
+      // ── Soma BP2: iniciar (ou reaproveitar) Consulta Unificada multi-banca ─
+      case 'soma_start_journey': {
+        if (!hasPermission(session.role, 'APPROVE_REJECT_INTERNAL')) {
+          return NextResponse.json({ error: 'Sem permissão.' }, { status: 403 });
+        }
+        try {
+          const res = await startSomaJourneyForApplication(id);
+          await logEvent({
+            applicationId: id,
+            actorType: 'USER',
+            actorId: session.userId,
+            actorName: session.name,
+            event: 'SOMA_JOURNEY_STARTED',
+            metadata: {
+              partner: 'soma',
+              jornadaId: res.jornada.jornadaId,
+              statusId: res.detail?.statusId ?? res.jornada.statusId,
+              reaproveitada: res.jornada.reaproveitada,
+            },
+          });
+          return NextResponse.json({
+            success: true,
+            jornada: res.detail ?? res.jornada,
+            message: res.jornada.linkAceite
+              ? 'Consulta Unificada iniciada! Envie o link de aceite ao cliente.'
+              : `Consulta Unificada atualizada (${res.detail?.statusNome || res.jornada.statusNome}).`,
+          });
+        } catch (err) {
+          const status = err instanceof SomaApiError && err.status >= 400 && err.status < 500 ? err.status : 400;
+          return NextResponse.json(
+            {
+              success: false,
+              error: err instanceof Error ? err.message : 'Falha ao iniciar Consulta Unificada na Soma BP2.',
+              ...(err instanceof SomaApiError && err.code ? { code: err.code } : {}),
+            },
+            { status }
+          );
+        }
+      }
+
+      // ── Soma BP2: atualizar estado da Consulta Unificada ──────────────────
+      case 'soma_refresh_journey': {
+        if (!hasPermission(session.role, 'APPROVE_REJECT_INTERNAL')) {
+          return NextResponse.json({ error: 'Sem permissão.' }, { status: 403 });
+        }
+        try {
+          const res = await refreshSomaJourneyForApplication(id, session.userId);
+          return NextResponse.json({
+            success: true,
+            jornada: res.detail,
+            offersInserted: res.offersInserted,
+            message: `Jornada Soma: ${res.detail.statusNome}${res.detail.bancaElegivel ? ` (${res.detail.bancaElegivel})` : ''}.`,
+          });
+        } catch (err) {
+          const status = err instanceof SomaApiError && err.status >= 400 && err.status < 500 ? err.status : 400;
+          return NextResponse.json(
+            {
+              success: false,
+              error: err instanceof Error ? err.message : 'Falha ao atualizar jornada Soma BP2.',
+            },
+            { status }
+          );
+        }
+      }
+
+      // ── Soma BP2: simular na bancarizadora elegível da jornada ────────────
+      case 'soma_simulate': {
+        if (!hasPermission(session.role, 'APPROVE_REJECT_INTERNAL')) {
+          return NextResponse.json({ error: 'Sem permissão.' }, { status: 403 });
+        }
+        const { bancarizadora, tipoCalculo, valor, parcelas, comSeguro } = body as {
+          bancarizadora?: SomaBancarizadora;
+          tipoCalculo?: SomaTipoCalculo;
+          valor?: number;
+          parcelas?: number;
+          comSeguro?: boolean;
+        };
+        try {
+          const res = await simulateSomaForApplication(id, {
+            bancarizadora,
+            tipoCalculo,
+            valor: typeof valor === 'number' && valor > 0 ? valor : undefined,
+            parcelas: typeof parcelas === 'number' && parcelas > 0 ? parcelas : undefined,
+            comSeguro,
+            createdByUserId: session.userId,
+          });
+          await logEvent({
+            applicationId: id,
+            actorType: 'USER',
+            actorId: session.userId,
+            actorName: session.name,
+            event: 'SOMA_SIMULATED',
+            metadata: {
+              partner: 'soma',
+              simId: res.simulacao.simId,
+              bancarizadora: res.simulacao.simBancarizadora,
+              valorLiquido: res.simulacao.simValorLiquido,
+              prazo: res.simulacao.simPrazo,
+            },
+          });
+          return NextResponse.json({
+            success: true,
+            simulacao: res.simulacao,
+            offersInserted: res.offersInserted,
+            message: `Simulação Soma (${res.simulacao.simBancarizadora}): ${res.simulacao.simPrazo}x de R$ ${res.simulacao.simValorParcela.toFixed(2)} — libera R$ ${res.simulacao.simValorLiquido.toFixed(2)}.`,
+          });
+        } catch (err) {
+          const status = err instanceof SomaApiError && err.status >= 400 && err.status < 500 ? err.status : 400;
+          return NextResponse.json(
+            {
+              success: false,
+              error: err instanceof Error ? err.message : 'Falha ao simular na Soma BP2.',
+            },
+            { status }
+          );
+        }
+      }
+
+      // ── Soma BP2: explorar próxima bancarizadora da cascata ───────────────
+      case 'soma_next_bank': {
+        if (!hasPermission(session.role, 'APPROVE_REJECT_INTERNAL')) {
+          return NextResponse.json({ error: 'Sem permissão.' }, { status: 403 });
+        }
+        try {
+          const attempt = await resolveSomaAttemptByApplication(id);
+          const jornadaId =
+            (typeof attempt?.resposta?.jornadaId === 'string' && attempt.resposta.jornadaId) ||
+            attempt?.externalId ||
+            null;
+          if (!jornadaId) {
+            return NextResponse.json(
+              { success: false, error: 'Nenhuma jornada Soma BP2 ativa nesta solicitação.' },
+              { status: 400 }
+            );
+          }
+          await exploreSomaNextBank(jornadaId);
+          await logEvent({
+            applicationId: id,
+            actorType: 'USER',
+            actorId: session.userId,
+            actorName: session.name,
+            event: 'SOMA_EXPLORE_NEXT_BANK',
+            metadata: { partner: 'soma', jornadaId },
+          });
+          return NextResponse.json({
+            success: true,
+            message: 'Consulta enviada para a próxima bancarizadora da cascata Soma BP2!',
+          });
+        } catch (err) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: err instanceof Error ? err.message : 'Falha ao explorar próxima bancarizadora.',
+            },
+            { status: 400 }
+          );
+        }
+      }
+
+      // ── Soma BP2: cadastrar cliente + proposta na bancarizadora ───────────
+      case 'soma_create_proposal': {
+        if (!hasPermission(session.role, 'APPROVE_REJECT_INTERNAL')) {
+          return NextResponse.json({ error: 'Sem permissão.' }, { status: 403 });
+        }
+        const {
+          simulacaoId,
+          bancarizadora,
+          chavePix,
+          codigoBanco,
+          agencia,
+          conta,
+          digitoConta,
+        } = body as {
+          simulacaoId?: string;
+          bancarizadora?: SomaBancarizadora;
+          chavePix?: string;
+          codigoBanco?: string;
+          agencia?: string;
+          conta?: string;
+          digitoConta?: string;
+        };
+        if (!simulacaoId) {
+          return NextResponse.json(
+            { success: false, error: 'Selecione uma simulação (simulacaoId) para cadastrar a proposta.' },
+            { status: 400 }
+          );
+        }
+        try {
+          const created = await createSomaProposalForApplication(id, {
+            simulacaoId,
+            bancarizadora,
+            chavePix,
+            codigoBanco,
+            agencia,
+            conta,
+            digitoConta,
+          });
+          await logEvent({
+            applicationId: id,
+            actorType: 'USER',
+            actorId: session.userId,
+            actorName: session.name,
+            event: 'SOMA_PROPOSAL_CREATED',
+            metadata: {
+              partner: 'soma',
+              proId: created.proposta.proId,
+              bancarizadora: created.proposta.proBancarizadora,
+              hasSigningUrl: Boolean(created.signingUrl),
+            },
+          });
+          return NextResponse.json({
+            success: true,
+            proposta: created.proposta,
+            signingUrl: created.signingUrl,
+            message: created.signingUrl
+              ? `Proposta Soma (${created.proposta.proBancarizadora}) cadastrada com link de assinatura pronto!`
+              : `Proposta Soma (${created.proposta.proBancarizadora}) cadastrada (${created.proposta.proStatusNome}).`,
+          });
+        } catch (err) {
+          const status = err instanceof SomaApiError && err.status >= 400 && err.status < 500 ? err.status : 400;
+          return NextResponse.json(
+            {
+              success: false,
+              error: err instanceof Error ? err.message : 'Falha ao cadastrar proposta na Soma BP2.',
+              ...(err instanceof SomaApiError && err.camposFaltantes
+                ? { camposFaltantes: err.camposFaltantes }
+                : {}),
+            },
+            { status }
+          );
+        }
+      }
+
+      // ── Soma BP2: sincronizar status da proposta ──────────────────────────
+      case 'soma_sync_status': {
+        if (!hasPermission(session.role, 'APPROVE_REJECT_INTERNAL')) {
+          return NextResponse.json({ error: 'Sem permissão.' }, { status: 403 });
+        }
+        const result = await syncPartnerStatus(id, 'soma');
+        if (!result.success) {
+          return NextResponse.json(result, { status: 400 });
+        }
+        return NextResponse.json(result);
+      }
+
+      // ── Soma BP2: cancelar proposta ativa ─────────────────────────────────
+      case 'soma_cancel_proposal': {
+        if (!hasPermission(session.role, 'APPROVE_REJECT_INTERNAL')) {
+          return NextResponse.json({ error: 'Sem permissão.' }, { status: 403 });
+        }
+        const { motivoCancelamento } = body as { motivoCancelamento?: string };
+        try {
+          const attempt = await resolveSomaAttemptByApplication(id);
+          if (!attempt?.transactionId) {
+            return NextResponse.json(
+              { success: false, error: 'Nenhuma proposta Soma BP2 ativa para cancelar.' },
+              { status: 400 }
+            );
+          }
+          await cancelSomaProposal(
+            attempt.transactionId,
+            motivoCancelamento || 'Cancelado pela mesa Benavera'
+          );
+          await sql`
+            UPDATE funding_attempts
+            SET external_status = 'Cancelada', external_step = 'PROPOSTA_CANCELADA', updated_at = NOW()
+            WHERE id = ${attempt.attemptId}::uuid
+          `;
+          await logEvent({
+            applicationId: id,
+            actorType: 'USER',
+            actorId: session.userId,
+            actorName: session.name,
+            event: 'SOMA_PROPOSAL_CANCELLED',
+            metadata: { partner: 'soma', proId: attempt.transactionId },
+          });
+          return NextResponse.json({
+            success: true,
+            message: 'Proposta cancelada na Soma BP2.',
+          });
+        } catch (err) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: err instanceof Error ? err.message : 'Falha ao cancelar proposta na Soma BP2.',
+            },
+            { status: 400 }
+          );
+        }
       }
 
       default:

@@ -222,6 +222,62 @@ export default function AdminParceirosPage() {
     }
   };
 
+  const handleTestSomaConnection = async () => {
+    setTestingSlug('soma');
+    setBanner(null);
+    try {
+      const res = await fetch('/api/admin/partners/soma/test', { method: 'POST' });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || 'Não foi possível validar a conexão OAuth2 com a Soma BP2.');
+      }
+      const envLabel =
+        json.environment === 'live'
+          ? 'Produção'
+          : json.environment === 'hml'
+            ? 'Homologação'
+            : 'Personalizado';
+      setBanner({
+        type: 'ok',
+        text: `Soma BP2 conectada com sucesso (${envLabel}) em ${json.latencyMs}ms · Webhook na Soma: ${json.webhookActive ? 'ativo' : 'inativo'}.`,
+      });
+    } catch (err: unknown) {
+      setBanner({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao testar conexão com a Soma BP2.',
+      });
+    } finally {
+      setTestingSlug(null);
+    }
+  };
+
+  const handleRegisterSomaWebhook = async () => {
+    setTestingSlug('soma-webhook');
+    setBanner(null);
+    try {
+      const res = await fetch('/api/admin/partners/soma/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'register_webhook' }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || 'Não foi possível registrar o webhook na Soma BP2.');
+      }
+      setBanner({
+        type: 'ok',
+        text: `Webhook cadastrado na Soma BP2 (${json.url})! Copie o secret no Painel Soma e salve em SOMA_WEBHOOK_SECRET na Vercel.`,
+      });
+    } catch (err: unknown) {
+      setBanner({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao registrar webhook na Soma BP2.',
+      });
+    } finally {
+      setTestingSlug(null);
+    }
+  };
+
   const handleDelete = async (p: Partner) => {
     if (!confirm(`Remover permanentemente a financeira "${p.nome}" do painel?`)) return;
     setTogglingId(p.id);
@@ -414,6 +470,49 @@ export default function AdminParceirosPage() {
                         >
                           {testingSlug === 'presenca' ? 'Testando chave X-Bank-API…' : '🔌 Testar conexão com Presença Bank'}
                         </button>
+                      )}
+                      {p.api_slug === 'soma' && (
+                        <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }}>
+                          <button
+                            type="button"
+                            disabled={testingSlug === 'soma'}
+                            onClick={handleTestSomaConnection}
+                            style={{
+                              flex: 1,
+                              padding: '6px 10px',
+                              borderRadius: '6px',
+                              border: '1px solid #bae6fd',
+                              background: '#f0f9ff',
+                              color: '#0369a1',
+                              fontWeight: '700',
+                              fontSize: '11.5px',
+                              cursor: testingSlug === 'soma' ? 'not-allowed' : 'pointer',
+                              textAlign: 'center',
+                            }}
+                          >
+                            {testingSlug === 'soma' ? 'Testando OAuth2…' : '🔌 Testar OAuth2'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={testingSlug === 'soma-webhook' || !p.env_configured}
+                            onClick={handleRegisterSomaWebhook}
+                            style={{
+                              flex: 1,
+                              padding: '6px 10px',
+                              borderRadius: '6px',
+                              border: '1px solid #cbd5e1',
+                              background: '#fff',
+                              color: '#334155',
+                              fontWeight: '700',
+                              fontSize: '11.5px',
+                              cursor: testingSlug === 'soma-webhook' || !p.env_configured ? 'not-allowed' : 'pointer',
+                              opacity: !p.env_configured ? 0.6 : 1,
+                              textAlign: 'center',
+                            }}
+                          >
+                            {testingSlug === 'soma-webhook' ? 'Registrando…' : '🔔 Registrar Webhook'}
+                          </button>
+                        </div>
                       )}
                     </div>
                   )}

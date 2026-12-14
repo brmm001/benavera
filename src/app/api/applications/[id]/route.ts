@@ -165,9 +165,9 @@ export async function GET(
       : events
           .filter((evt: any) => {
             const name = String(evt.event || '').toLowerCase();
-            if (name.includes('konsiga') || name.includes('parcelex') || name.includes('presenca')) return false;
+            if (name.includes('konsiga') || name.includes('parcelex') || name.includes('presenca') || name.includes('soma')) return false;
             const metaPartner = String((evt.metadata as any)?.partner || '').toLowerCase();
-            if (metaPartner === 'konsiga' || metaPartner === 'parcelex' || metaPartner === 'presenca') return false;
+            if (metaPartner === 'konsiga' || metaPartner === 'parcelex' || metaPartner === 'presenca' || metaPartner === 'soma') return false;
             return true;
           })
           .map((evt: any) => ({
