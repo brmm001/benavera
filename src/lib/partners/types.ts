@@ -6,6 +6,7 @@ export interface HubApplicant {
   protocol: string;
   categoria: string;
   procedimento: string;
+  creditModality?: string | null;
   valorTratamento: number;
   entrada: number;
   valorFinanciado: number;
@@ -22,6 +23,8 @@ export interface HubApplicant {
     cidade: string;
     estado: string;
     dataNascimento: string | null;
+    nomeMae?: string | null;
+    sexo?: string | null;
   };
 }
 

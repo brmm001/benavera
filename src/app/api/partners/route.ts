@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getSession, hasPermission, isBenaveraStaff } from '@/lib/auth';
 import { sql } from '@/lib/benavera-db';
 import { getAdapter } from '@/lib/partners/registry';
+import { getPresencaEnvStatus } from '@/lib/partners/presenca';
 
 function getWebhookInfo(apiSlug: string | null): { path: string | null; authConfigured: boolean } {
   if (apiSlug === 'konsiga') {
@@ -17,6 +18,13 @@ function getWebhookInfo(apiSlug: string | null): { path: string | null; authConf
     return {
       path: '/api/webhooks/parcelex/<PARCELEX_WEBHOOK_TOKEN>',
       authConfigured: token.length >= 32,
+    };
+  }
+  if (apiSlug === 'presenca') {
+    const status = getPresencaEnvStatus();
+    return {
+      path: status.webhookPath,
+      authConfigured: status.webhookConfigured,
     };
   }
   return { path: null, authConfigured: false };
@@ -37,11 +45,18 @@ export async function GET(_request: NextRequest) {
       const apiSlug = row.api_slug ? String(row.api_slug) : null;
       const adapter = getAdapter(apiSlug);
       const webhook = getWebhookInfo(apiSlug);
+      const presencaEnv = apiSlug === 'presenca' ? getPresencaEnvStatus() : null;
       return {
         ...row,
         env_configured: adapter ? adapter.isConfigured() : false,
         webhook_path: webhook.path,
         webhook_configured: webhook.authConfigured,
+        ...(presencaEnv
+          ? {
+              env_environment: presencaEnv.environment,
+              env_items: presencaEnv.items,
+            }
+          : {}),
       };
     });
     return NextResponse.json(

@@ -2,6 +2,14 @@
 
 import React, { useState, useEffect } from 'react';
 
+interface PartnerEnvItem {
+  key: string;
+  label: string;
+  required: boolean;
+  configured: boolean;
+  hint?: string;
+}
+
 interface Partner {
   id: string;
   nome: string;
@@ -18,6 +26,8 @@ interface Partner {
   ativo: boolean;
   integration_active: boolean;
   env_configured?: boolean;
+  env_environment?: 'live' | 'hml' | 'custom' | 'unconfigured';
+  env_items?: PartnerEnvItem[];
   webhook_path?: string | null;
   webhook_configured?: boolean;
 }
@@ -28,6 +38,7 @@ export default function AdminParceirosPage() {
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState<Partner | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [testingSlug, setTestingSlug] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -182,6 +193,35 @@ export default function AdminParceirosPage() {
     }
   };
 
+  const handleTestPresencaConnection = async () => {
+    setTestingSlug('presenca');
+    setBanner(null);
+    try {
+      const res = await fetch('/api/admin/partners/presenca/test', { method: 'POST' });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || 'Não foi possível validar a conexão com o Presença Bank.');
+      }
+      const envLabel =
+        json.environment === 'live'
+          ? 'Produção'
+          : json.environment === 'hml'
+            ? 'Homologação'
+            : 'Personalizado';
+      setBanner({
+        type: 'ok',
+        text: `Presença Bank conectado com sucesso (${envLabel}) em ${json.latencyMs}ms · ${json.statusCatalogCount || 0} status carregados.`,
+      });
+    } catch (err: unknown) {
+      setBanner({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao testar conexão com o Presença Bank.',
+      });
+    } finally {
+      setTestingSlug(null);
+    }
+  };
+
   const handleDelete = async (p: Partner) => {
     if (!confirm(`Remover permanentemente a financeira "${p.nome}" do painel?`)) return;
     setTogglingId(p.id);
@@ -314,10 +354,16 @@ export default function AdminParceirosPage() {
 
                   {hasApiAdapter && (
                     <div style={{ backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '12px', marginBottom: '14px', fontSize: '12px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
                         <span style={{ color: '#64748b' }}>Credenciais no ambiente:</span>
                         <strong style={{ color: p.env_configured ? '#059669' : '#d97706' }}>
-                          {p.env_configured ? '✓ Configuradas' : '⚠ Pendentes na Vercel'}
+                          {p.env_configured
+                            ? p.env_environment === 'live'
+                              ? '✓ Configuradas (Produção)'
+                              : p.env_environment === 'hml'
+                                ? '✓ Configuradas (Homologação)'
+                                : '✓ Configuradas'
+                            : '⚠ Pendentes na Vercel'}
                         </strong>
                       </div>
                       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -330,6 +376,44 @@ export default function AdminParceirosPage() {
                         <div style={{ fontSize: '11px', color: '#475569', fontFamily: 'monospace', wordBreak: 'break-all' }}>
                           POST {p.webhook_path}
                         </div>
+                      )}
+                      {p.env_items && p.env_items.length > 0 && (
+                        <div style={{ marginTop: '4px', paddingTop: '8px', borderTop: '1px dashed #cbd5e1', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                          <span style={{ fontSize: '11px', fontWeight: '700', color: '#334155' }}>
+                            Variáveis de ambiente (Vercel):
+                          </span>
+                          {p.env_items.map(item => (
+                            <div key={item.key} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', fontSize: '11px' }}>
+                              <code style={{ color: '#1e293b', background: '#e2e8f0', padding: '1px 5px', borderRadius: '4px' }}>
+                                {item.key}
+                              </code>
+                              <span style={{ color: item.configured ? '#059669' : item.required ? '#b45309' : '#64748b', fontWeight: 600 }}>
+                                {item.configured ? '✓ OK' : item.required ? 'Obrigatória' : 'Opcional'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {p.api_slug === 'presenca' && (
+                        <button
+                          type="button"
+                          disabled={testingSlug === 'presenca'}
+                          onClick={handleTestPresencaConnection}
+                          style={{
+                            marginTop: '6px',
+                            padding: '6px 10px',
+                            borderRadius: '6px',
+                            border: '1px solid #c7d2fe',
+                            background: '#eef2ff',
+                            color: '#3730a3',
+                            fontWeight: '700',
+                            fontSize: '11.5px',
+                            cursor: testingSlug === 'presenca' ? 'not-allowed' : 'pointer',
+                            textAlign: 'center',
+                          }}
+                        >
+                          {testingSlug === 'presenca' ? 'Testando chave X-Bank-API…' : '🔌 Testar conexão com Presença Bank'}
+                        </button>
                       )}
                     </div>
                   )}

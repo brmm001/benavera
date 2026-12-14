@@ -8,6 +8,8 @@ import { canTransition, logEvent } from '@/lib/application-service';
 import { sql, type ApplicationStatus } from '@/lib/benavera-db';
 import { maskCpf } from './http';
 import { getKonsigaSignatureLink, resolveClinicCnpj } from './konsiga';
+import { getPresencaFormalizationLink, sanitizePresencaHttpsUrl } from './presenca';
+import { parsePresencaWebhookPayload } from './presenca-webhook';
 import { getAdapter } from './registry';
 import type { HubApplicant, PartnerStatus } from './types';
 
@@ -113,7 +115,9 @@ export async function quoteAllPartners(
       p.bairro AS patient_bairro,
       p.cidade AS patient_cidade,
       p.estado AS patient_estado,
-      p.data_nascimento AS patient_data_nascimento
+      p.data_nascimento AS patient_data_nascimento,
+      p.nome_mae AS patient_nome_mae,
+      p.sexo AS patient_sexo
     FROM applications a
     LEFT JOIN patients p ON p.id = a.patient_id
     WHERE a.id = ${applicationId}
@@ -185,6 +189,7 @@ export async function quoteAllPartners(
     protocol: String(app.protocol),
     categoria,
     procedimento: String(app.procedimento || ''),
+    creditModality: app.credit_modality ? String(app.credit_modality) : null,
     valorTratamento: Number(app.valor_tratamento ?? 0),
     entrada: Number(app.entrada ?? 0),
     valorFinanciado,
@@ -201,6 +206,8 @@ export async function quoteAllPartners(
       cidade: String(app.patient_cidade || ''),
       estado: String(app.patient_estado || ''),
       dataNascimento: app.patient_data_nascimento ? String(app.patient_data_nascimento) : null,
+      nomeMae: app.patient_nome_mae ? String(app.patient_nome_mae) : null,
+      sexo: app.patient_sexo ? String(app.patient_sexo) : null,
     },
   };
 
@@ -221,6 +228,7 @@ export async function quoteAllPartners(
     DEFAULT_HUB_TIMEOUT_MS,
     Number(process.env.PARCELEX_TIMEOUT_MS),
     Number(process.env.KONSIGA_TIMEOUT_MS || (eligible.some(e => e.apiSlug === 'konsiga') ? 15000 : 0)),
+    Number(process.env.PRESENCA_TIMEOUT_MS || (eligible.some(e => e.apiSlug === 'presenca') ? 15000 : 0)),
   ].filter(v => Number.isFinite(v) && v >= 1000 && v <= 60000);
   const hubTimeoutMs = Math.max(...timeoutCandidates);
 
@@ -458,7 +466,18 @@ export async function authorizeProposal(
         ? authRes.redirectUrl
           ? 'ASSINATURA_DISPONIVEL'
           : 'PROPOSTA_INICIAL_ENVIADA'
-        : null;
+        : slug === 'presenca'
+          ? authRes.redirectUrl
+            ? 'ASSINATURA_DISPONIVEL'
+            : 'AGUARDANDO_LINK_FORMALIZACAO'
+          : null;
+
+    const providerDisplayName =
+      slug === 'konsiga'
+        ? 'Konsiga'
+        : slug === 'presenca'
+          ? 'Presença Bank'
+          : slug;
 
     if (row.funding_attempt_id) {
       await sql`
@@ -483,7 +502,7 @@ export async function authorizeProposal(
         UPDATE applications
         SET
           contract_url = COALESCE(contract_url, ${authRes.redirectUrl}),
-          contract_provider = COALESCE(contract_provider, ${slug === 'konsiga' ? 'Konsiga' : slug}),
+          contract_provider = COALESCE(contract_provider, ${providerDisplayName}),
           contract_id = COALESCE(contract_id, ${authRes.externalTransactionId}),
           updated_at = NOW()
         WHERE id = ${applicationId}
@@ -686,6 +705,70 @@ async function applyPartnerStatus(
     }
   }
 
+  // Para Presença Bank: capturar automaticamente o link de formalização quando liberado
+  if (slug === 'presenca') {
+    const existingProp = await sql`
+      SELECT id, url_externa
+      FROM proposals
+      WHERE application_id = ${applicationId}
+        AND (funding_attempt_id = ${attemptId} OR (partner_id = ${partnerId} AND selecionada = true))
+      ORDER BY selecionada DESC, created_at DESC
+      LIMIT 1
+    `;
+    signingUrl = existingProp[0]?.url_externa ? String(existingProp[0].url_externa) : null;
+
+    const rawLink = sanitizePresencaHttpsUrl(
+      typeof statusInfo.raw?.linkFormalizacao === 'string'
+        ? statusInfo.raw.linkFormalizacao
+        : null
+    );
+    const needsLink = Boolean(statusInfo.raw?.needsFormalizationLink);
+
+    let candidateLink = rawLink;
+    if (!candidateLink && !signingUrl && needsLink) {
+      try {
+        candidateLink = await getPresencaFormalizationLink(txId);
+      } catch (err) {
+        console.warn(
+          '[Hub Presença] Falha ao consultar link de formalização:',
+          err instanceof Error ? err.message : 'erro desconhecido'
+        );
+      }
+    }
+
+    if (candidateLink && candidateLink !== signingUrl) {
+      signingUrl = candidateLink;
+      if (existingProp[0]?.id) {
+        await sql`
+          UPDATE proposals
+          SET url_externa = ${candidateLink}
+          WHERE id = ${String(existingProp[0].id)}
+        `;
+      }
+      await sql`
+        UPDATE applications
+        SET
+          contract_url = ${candidateLink},
+          contract_provider = COALESCE(contract_provider, 'Presença Bank'),
+          contract_id = COALESCE(contract_id, ${txId}),
+          contract_status = CASE
+            WHEN contract_status = 'SIGNED' THEN contract_status
+            ELSE 'SENT'::contract_status
+          END,
+          updated_at = NOW()
+        WHERE id = ${applicationId}
+      `;
+      await systemTransition(applicationId, 'CONTRACT_SENT', 'PARTNER_CONTRACT_LINK_READY', {
+        partner: slug,
+        transactionId: txId,
+      });
+    }
+
+    if (signingUrl && (!derivedStep || derivedStep === 'AGUARDANDO_LINK_FORMALIZACAO')) {
+      derivedStep = 'ASSINATURA_DISPONIVEL';
+    }
+  }
+
   await sql`
     UPDATE funding_attempts
     SET
@@ -739,7 +822,10 @@ async function applyPartnerStatus(
       `;
     }
 
-    if (slug === 'konsiga' && externalUpper === 'CREDITO EFETUADO NA CONTA INFORMADA') {
+    if (
+      (slug === 'konsiga' && externalUpper === 'CREDITO EFETUADO NA CONTA INFORMADA') ||
+      (slug === 'presenca' && Boolean(statusInfo.raw?.isDisbursed))
+    ) {
       await logEvent({
         applicationId,
         actorType: 'SYSTEM',
@@ -989,5 +1075,225 @@ export async function handlePartnerWebhook(
       UPDATE partner_webhook_events SET error = ${errMsg} WHERE id = ${eventId}
     `;
     return { ok: true };
+  }
+}
+
+/**
+ * Processa webhooks oficiais do Presença Bank (tanto Status de Operação quanto Retorno Assíncrono CLT).
+ * Sempre idempotente via `partner_webhook_events` e revalida o status na API oficial antes de mutar o banco.
+ */
+export async function handlePresencaWebhook(
+  rawBody: string
+): Promise<{ ok: boolean; duplicate?: boolean; kind?: string }> {
+  const slug = 'presenca';
+  const dedupeKey = createHash('sha256').update(rawBody, 'utf8').digest('hex');
+  const parsed = parsePresencaWebhookPayload(rawBody);
+
+  if (parsed.kind === 'invalid') {
+    const actionLabel = parsed.reason === 'invalid_json' ? 'INVALID_JSON' : 'INVALID_SCHEMA';
+    await sql`
+      INSERT INTO partner_webhook_events (partner_slug, dedupe_key, action, error)
+      VALUES (${slug}, ${dedupeKey}, ${actionLabel}, ${parsed.reason})
+      ON CONFLICT (partner_slug, dedupe_key) DO NOTHING
+    `;
+    return { ok: true, kind: 'invalid' };
+  }
+
+  // ── Caso 1: Webhook assíncrono de consulta CLT (respostaPorWebhook=true) ──
+  if (parsed.kind === 'clt_async_consultation') {
+    const safePayload = {
+      kind: parsed.kind,
+      requestKey: parsed.requestKey,
+      status: parsed.status,
+      cpfMasked: maskCpf(parsed.cpf),
+      vinculosCount: parsed.vinculos.length,
+      consultadoEm: parsed.consultadoEm,
+      mensagem: parsed.mensagem,
+    };
+
+    const inserted = await sql`
+      INSERT INTO partner_webhook_events (
+        partner_slug, dedupe_key, external_transaction_id, action, payload
+      ) VALUES (
+        ${slug}, ${dedupeKey}, ${parsed.requestKey}, ${`CLT_ASYNC_${parsed.status}`.slice(0, 60)},
+        ${JSON.stringify(safePayload)}::jsonb
+      )
+      ON CONFLICT (partner_slug, dedupe_key) DO NOTHING
+      RETURNING id
+    `;
+    if (!inserted[0]) return { ok: true, duplicate: true, kind: parsed.kind };
+    const eventId = String(inserted[0].id);
+
+    const attemptRows = await sql`
+      SELECT fa.id AS attempt_id, fa.application_id, fa.resposta
+      FROM funding_attempts fa
+      JOIN financial_partners fp ON fp.id = fa.partner_id
+      WHERE fp.api_slug = 'presenca'
+        AND fa.external_id = ${parsed.requestKey}
+      LIMIT 1
+    `;
+
+    if (!attemptRows[0]) {
+      await sql`
+        UPDATE partner_webhook_events
+        SET error = 'unknown async requestKey', processed_at = NOW()
+        WHERE id = ${eventId}
+      `;
+      return { ok: true, kind: parsed.kind };
+    }
+
+    const attemptId = String(attemptRows[0].attempt_id);
+    const applicationId = String(attemptRows[0].application_id);
+    const existingResp =
+      attemptRows[0].resposta && typeof attemptRows[0].resposta === 'object'
+        ? (attemptRows[0].resposta as Record<string, unknown>)
+        : {};
+
+    const firstEligible = parsed.vinculos.find(v => v.elegivel) || parsed.vinculos[0] || null;
+    const mergedResp = {
+      ...existingResp,
+      asyncConsultation: {
+        requestKey: parsed.requestKey,
+        status: parsed.status,
+        termo: parsed.termo,
+        vinculos: parsed.vinculos,
+        consultadoEm: parsed.consultadoEm,
+        validoAte: parsed.validoAte,
+        mensagem: parsed.mensagem,
+      },
+      ...(firstEligible
+        ? {
+            selectedVinculo: {
+              matricula: firstEligible.matricula,
+              numeroInscricaoEmpregador: firstEligible.cnpjEmpregador,
+              elegivel: firstEligible.elegivel,
+              cpf: parsed.cpf,
+            },
+          }
+        : {}),
+      ...(firstEligible?.margem
+        ? {
+            margem: {
+              valorMargemDisponivel: firstEligible.margem.valorMargemDisponivel ?? 0,
+              valorMargemBase: firstEligible.margem.valorMargemBase ?? 0,
+              valorTotalDevido: firstEligible.margem.valorTotalDevido ?? 0,
+              registroEmpregaticio: firstEligible.matricula,
+              cnpjEmpregador: firstEligible.cnpjEmpregador,
+              dataAdmissao: firstEligible.margem.dataAdmissao ?? null,
+              dataNascimento: firstEligible.margem.dataNascimento ?? null,
+              nomeMae: firstEligible.margem.nomeMae ?? null,
+              sexo: firstEligible.margem.sexo ?? null,
+            },
+          }
+        : {}),
+    };
+
+    await sql`
+      UPDATE funding_attempts
+      SET
+        resposta = ${JSON.stringify(mergedResp)}::jsonb,
+        external_step = ${firstEligible?.margem ? 'MARGEM_CONSULTADA' : 'CONSULTA_ASSINCRONA_RECEBIDA'},
+        updated_at = NOW()
+      WHERE id = ${attemptId}::uuid
+    `;
+
+    await logEvent({
+      applicationId,
+      actorType: 'SYSTEM',
+      event: 'PRESENCA_CLT_ASYNC_RECEIVED',
+      metadata: {
+        partner: slug,
+        requestKey: parsed.requestKey,
+        status: parsed.status,
+        vinculosCount: parsed.vinculos.length,
+      },
+    });
+
+    await sql`UPDATE partner_webhook_events SET processed_at = NOW() WHERE id = ${eventId}`;
+    return { ok: true, kind: parsed.kind };
+  }
+
+  // ── Caso 2: Webhook de Status de Operação ({ operacaoId, status: { id, nome }, linkFormalizacao }) ──
+  const txId = parsed.operacaoId;
+  const actionLabel = (parsed.statusNome || (parsed.statusId !== null ? `STATUS_${parsed.statusId}` : 'STATUS_UPDATE'))
+    .slice(0, 80);
+
+  const safePayload = {
+    operacaoId: txId,
+    statusId: parsed.statusId,
+    statusNome: parsed.statusNome,
+    dataStatus: parsed.dataStatus,
+    observacao: parsed.observacao,
+    hasLinkFormalizacao: Boolean(parsed.linkFormalizacao),
+  };
+
+  const inserted = await sql`
+    INSERT INTO partner_webhook_events (
+      partner_slug, dedupe_key, external_transaction_id, action, payload
+    ) VALUES (
+      ${slug}, ${dedupeKey}, ${txId}, ${actionLabel}, ${JSON.stringify(safePayload)}::jsonb
+    )
+    ON CONFLICT (partner_slug, dedupe_key) DO NOTHING
+    RETURNING id
+  `;
+  if (!inserted[0]) return { ok: true, duplicate: true, kind: parsed.kind };
+  const eventId = String(inserted[0].id);
+
+  const attemptRows = await sql`
+    SELECT fa.id AS attempt_id, fa.application_id, fa.partner_id
+    FROM funding_attempts fa
+    JOIN financial_partners fp ON fp.id = fa.partner_id
+    WHERE (fa.external_transaction_id = ${txId} OR fa.external_id = ${txId})
+      AND fp.api_slug = 'presenca'
+    LIMIT 1
+  `;
+
+  if (!attemptRows[0]) {
+    await sql`
+      UPDATE partner_webhook_events
+      SET error = 'unknown operacaoId', processed_at = NOW()
+      WHERE id = ${eventId}
+    `;
+    return { ok: true, kind: parsed.kind };
+  }
+
+  const attemptId = String(attemptRows[0].attempt_id);
+  const applicationId = String(attemptRows[0].application_id);
+  const partnerId = String(attemptRows[0].partner_id);
+
+  try {
+    const adapter = getAdapter(slug);
+    if (!adapter || !adapter.isConfigured()) {
+      await sql`
+        UPDATE partner_webhook_events
+        SET error = 'adapter not configured', processed_at = NOW()
+        WHERE id = ${eventId}
+      `;
+      return { ok: true, kind: parsed.kind };
+    }
+
+    // Revalidar estado real diretamente na API oficial do Presença Bank (GET /operacoes/{id}/detalhe)
+    const statusInfo = await adapter.getStatus(txId);
+
+    // Se o webhook trouxe linkFormalizacao e o detalhe ainda não trouxe, preserve o link HTTPS válido
+    if (parsed.linkFormalizacao && !statusInfo.raw?.linkFormalizacao) {
+      statusInfo.raw = { ...statusInfo.raw, linkFormalizacao: parsed.linkFormalizacao };
+    }
+
+    await applyPartnerStatus(
+      { applicationId, attemptId, partnerId, slug, txId },
+      statusInfo
+    );
+
+    await sql`
+      UPDATE partner_webhook_events SET processed_at = NOW() WHERE id = ${eventId}
+    `;
+    return { ok: true, kind: parsed.kind };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message.slice(0, 300) : 'Erro ao processar webhook Presença';
+    await sql`
+      UPDATE partner_webhook_events SET error = ${errMsg} WHERE id = ${eventId}
+    `;
+    return { ok: true, kind: parsed.kind };
   }
 }

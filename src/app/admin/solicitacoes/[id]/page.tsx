@@ -4,6 +4,7 @@
 import { useState, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import KonsigaOperationalPanel from '@/components/partners/KonsigaOperationalPanel';
+import PresencaOperationalPanel from '@/components/partners/PresencaOperationalPanel';
 import Stage2CreditForm from '@/components/financiamentos/Stage2CreditForm';
 import Stage2DocumentsPanel from '@/components/financiamentos/Stage2DocumentsPanel';
 import Stage2SummaryCard from '@/components/financiamentos/Stage2SummaryCard';
@@ -226,6 +227,20 @@ export default function AdminSolicitacaoDetailPage() {
     : null;
   const konsigaSigningUrl =
     selectedKonsigaProposal?.url_externa || app.contract_url || null;
+
+  const presencaPartner = partners.find((p: any) => p.api_slug === 'presenca') || null;
+  const selectedPresencaProposal = proposals.find(
+    (p: any) => p.selecionada && p.partner_api_slug === 'presenca'
+  );
+  const presencaAttempt =
+    attempts.find((a: any) => a.partner_api_slug === 'presenca') || null;
+  const presencaSigningUrl =
+    selectedPresencaProposal?.url_externa ||
+    (app.contract_provider === 'Presença Bank' ? app.contract_url : null) ||
+    null;
+  const showPresencaPanel =
+    Boolean(presencaAttempt) ||
+    (Boolean(presencaPartner?.ativo) && app.credit_modality !== 'CREDITO_PESSOAL_CONTA_LUZ');
 
   return (
     <div style={{ padding: '40px 48px', maxWidth: '1100px' }}>
@@ -887,6 +902,20 @@ export default function AdminSolicitacaoDetailPage() {
                 externalStatus={konsigaAttempt.external_status}
                 externalStep={konsigaAttempt.external_step}
                 signingUrl={konsigaSigningUrl}
+                onUpdated={loadData}
+              />
+            )}
+
+            {/* Painel Operacional Presença Bank (Termo Dataprev, CLT v6, FGTS, Operação e Formalização) */}
+            {showPresencaPanel && (
+              <PresencaOperationalPanel
+                applicationId={String(id)}
+                patientName={app.patient_nome}
+                patientPhone={app.patient_celular}
+                patientCpf={app.patient_cpf}
+                envConfigured={Boolean(presencaPartner?.env_configured)}
+                attempt={presencaAttempt}
+                signingUrl={presencaSigningUrl}
                 onUpdated={loadData}
               />
             )}

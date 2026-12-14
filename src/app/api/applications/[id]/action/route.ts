@@ -24,6 +24,14 @@ import {
   sendKonsigaConfirmationToken,
   uploadKonsigaInvoice,
 } from '@/lib/partners/konsiga';
+import {
+  createPresencaCltOperationForApplication,
+  generatePresencaTermForApplication,
+  PresencaApiError,
+  runPresencaCltSimulationForApplication,
+  runPresencaFgtsSimulationForApplication,
+} from '@/lib/partners/presenca';
+import type { PresencaFormaCredito } from '@/lib/partners/presenca-catalogs';
 import { sql, type InternalDecision, type ApplicationStatus } from '@/lib/benavera-db';
 import { notifyApplicationStatusEmails } from '@/lib/email-reports';
 
@@ -322,6 +330,231 @@ export async function POST(
           salvo: true,
           message: 'Nota Fiscal enviada com sucesso para a Konsiga.',
         });
+      }
+
+      // ── Presença Bank: gerar link de Termo Dataprev (CLT — Passo 01) ──────
+      case 'presenca_generate_term': {
+        if (!hasPermission(session.role, 'APPROVE_REJECT_INTERNAL')) {
+          return NextResponse.json({ error: 'Sem permissão.' }, { status: 403 });
+        }
+        try {
+          const termo = await generatePresencaTermForApplication(id);
+          await logEvent({
+            applicationId: id,
+            actorType: 'USER',
+            actorId: session.userId,
+            actorName: session.name,
+            event: 'PRESENCA_TERM_GENERATED',
+            metadata: {
+              partner: 'presenca',
+              autorizacaoId: termo.autorizacaoId,
+            },
+          });
+          return NextResponse.json({
+            success: true,
+            autorizacaoId: termo.autorizacaoId,
+            shortUrl: termo.shortUrl,
+            message: 'Link do Termo Dataprev gerado! Envie ao cliente para autorizar a consulta CLT.',
+          });
+        } catch (err) {
+          const status = err instanceof PresencaApiError && err.status >= 400 && err.status < 500 ? err.status : 400;
+          return NextResponse.json(
+            {
+              success: false,
+              error: err instanceof Error ? err.message : 'Falha ao gerar Termo Dataprev no Presença Bank.',
+              ...(err instanceof PresencaApiError && err.code ? { code: err.code } : {}),
+            },
+            { status }
+          );
+        }
+      }
+
+      // ── Presença Bank: consultar vínculos, margem e tabelas CLT (v6) ──────
+      case 'presenca_simulate_clt': {
+        if (!hasPermission(session.role, 'APPROVE_REJECT_INTERNAL')) {
+          return NextResponse.json({ error: 'Sem permissão.' }, { status: 403 });
+        }
+        const { valorParcelaDesejado } = body as { valorParcelaDesejado?: number };
+        try {
+          const sim = await runPresencaCltSimulationForApplication(id, {
+            valorParcelaDesejado:
+              typeof valorParcelaDesejado === 'number' && valorParcelaDesejado > 0
+                ? valorParcelaDesejado
+                : undefined,
+            createdByUserId: session.userId,
+          });
+          await logEvent({
+            applicationId: id,
+            actorType: 'USER',
+            actorId: session.userId,
+            actorName: session.name,
+            event: 'PRESENCA_CLT_SIMULATED',
+            metadata: {
+              partner: 'presenca',
+              margemDisponivel: sim.margem.valorMargemDisponivel,
+              tablesCount: sim.tables.length,
+              offersInserted: sim.offersInserted,
+            },
+          });
+          return NextResponse.json({
+            success: true,
+            vinculo: sim.vinculo,
+            margem: sim.margem,
+            tables: sim.tables,
+            offersInserted: sim.offersInserted,
+            message:
+              sim.tables.length > 0
+                ? `${sim.tables.length} tabela(s) CLT encontrada(s) no Presença Bank!`
+                : 'Margem consultada, mas nenhuma tabela CLT elegível retornada.',
+          });
+        } catch (err) {
+          const status = err instanceof PresencaApiError && err.status >= 400 && err.status < 500 ? err.status : 400;
+          return NextResponse.json(
+            {
+              success: false,
+              error: err instanceof Error ? err.message : 'Falha ao consultar tabelas CLT no Presença Bank.',
+              ...(err instanceof PresencaApiError && err.code ? { code: err.code } : {}),
+            },
+            { status }
+          );
+        }
+      }
+
+      // ── Presença Bank: consultar agrupamentos e simulação FGTS ────────────
+      case 'presenca_simulate_fgts': {
+        if (!hasPermission(session.role, 'APPROVE_REJECT_INTERNAL')) {
+          return NextResponse.json({ error: 'Sem permissão.' }, { status: 403 });
+        }
+        try {
+          const fgts = await runPresencaFgtsSimulationForApplication(id);
+          await logEvent({
+            applicationId: id,
+            actorType: 'USER',
+            actorId: session.userId,
+            actorName: session.name,
+            event: 'PRESENCA_FGTS_SIMULATED',
+            metadata: {
+              partner: 'presenca',
+              agrupamentosCount: fgts.agrupamentos.length,
+              simulacoesCount: fgts.simulacoes.length,
+            },
+          });
+          return NextResponse.json({
+            success: true,
+            agrupamentos: fgts.agrupamentos,
+            simulacoes: fgts.simulacoes,
+            message:
+              fgts.simulacoes.length > 0
+                ? `${fgts.simulacoes.length} opção(ões) FGTS disponível(is) no Presença Bank!`
+                : 'Nenhuma oferta FGTS disponível para este CPF no momento.',
+          });
+        } catch (err) {
+          const status = err instanceof PresencaApiError && err.status >= 400 && err.status < 500 ? err.status : 400;
+          return NextResponse.json(
+            {
+              success: false,
+              error: err instanceof Error ? err.message : 'Falha ao consultar FGTS no Presença Bank.',
+              ...(err instanceof PresencaApiError && err.code ? { code: err.code } : {}),
+            },
+            { status }
+          );
+        }
+      }
+
+      // ── Presença Bank: criar operação CLT (POST /v3/operacoes) ────────────
+      case 'presenca_create_operation': {
+        if (!hasPermission(session.role, 'APPROVE_REJECT_INTERNAL')) {
+          return NextResponse.json({ error: 'Sem permissão.' }, { status: 403 });
+        }
+        const {
+          tabelaId,
+          prazo,
+          valorParcela,
+          type,
+          formaCredito,
+          chavePix,
+          codigoBanco,
+          agencia,
+          conta,
+          digitoConta,
+        } = body as {
+          tabelaId?: number;
+          prazo?: number;
+          valorParcela?: number;
+          type?: string;
+          formaCredito?: PresencaFormaCredito;
+          chavePix?: string;
+          codigoBanco?: string;
+          agencia?: string;
+          conta?: string;
+          digitoConta?: string;
+        };
+
+        if (!tabelaId || !prazo || !valorParcela) {
+          return NextResponse.json(
+            { success: false, error: 'Selecione uma tabela (tabelaId, prazo e valorParcela).' },
+            { status: 400 }
+          );
+        }
+
+        try {
+          const created = await createPresencaCltOperationForApplication(id, {
+            tabelaId: Number(tabelaId),
+            prazo: Number(prazo),
+            valorParcela: Number(valorParcela),
+            type,
+            formaCredito,
+            chavePix,
+            codigoBanco,
+            agencia,
+            conta,
+            digitoConta,
+          });
+          await logEvent({
+            applicationId: id,
+            actorType: 'USER',
+            actorId: session.userId,
+            actorName: session.name,
+            event: 'PRESENCA_OPERATION_CREATED',
+            metadata: {
+              partner: 'presenca',
+              operacaoId: created.operacaoId,
+              tabelaId: Number(tabelaId),
+              prazo: Number(prazo),
+              hasFormalizationLink: Boolean(created.formalizationLink),
+            },
+          });
+          return NextResponse.json({
+            success: true,
+            operacaoId: created.operacaoId,
+            formalizationLink: created.formalizationLink,
+            message: created.formalizationLink
+              ? `Operação #${created.operacaoId} criada e link de formalização pronto!`
+              : `Operação #${created.operacaoId} criada no Presença Bank! Sincronize em instantes para obter o link de formalização.`,
+          });
+        } catch (err) {
+          const status = err instanceof PresencaApiError && err.status >= 400 && err.status < 500 ? err.status : 400;
+          return NextResponse.json(
+            {
+              success: false,
+              error: err instanceof Error ? err.message : 'Falha ao criar operação no Presença Bank.',
+              ...(err instanceof PresencaApiError && err.code ? { code: err.code } : {}),
+            },
+            { status }
+          );
+        }
+      }
+
+      // ── Presença Bank: sincronizar status e link de formalização ──────────
+      case 'presenca_sync_status': {
+        if (!hasPermission(session.role, 'APPROVE_REJECT_INTERNAL')) {
+          return NextResponse.json({ error: 'Sem permissão.' }, { status: 403 });
+        }
+        const result = await syncPartnerStatus(id, 'presenca');
+        if (!result.success) {
+          return NextResponse.json(result, { status: 400 });
+        }
+        return NextResponse.json(result);
       }
 
       default:
