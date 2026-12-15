@@ -345,6 +345,7 @@ export interface MpPaymentResponse {
   date_approved?: string | null;
   date_of_expiration?: string | null;
   payment_method_id?: string;
+  installments?: number;
   metadata?: Record<string, unknown>;
   point_of_interaction?: {
     transaction_data?: {

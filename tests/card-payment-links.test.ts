@@ -16,6 +16,14 @@ import {
   roundUpCents,
 } from '../src/lib/card-links/pricing';
 import { mapAsaasStatus, mapMercadoPagoStatus } from '../src/lib/card-links/providers';
+import {
+  applySplitPartUpdate,
+  canUseSplitPayment,
+  computeSplitAmounts,
+  createInitialSplitState,
+  parseSplitExternalReference,
+  readSplitPaymentState,
+} from '../src/lib/card-links/split';
 import { translateMpPaymentStatusDetail } from '../src/lib/mercadopago';
 
 describe('Cartão Parcelado via Link — Precificação e Gross-Up (Recebimento Líquido Integral)', () => {
@@ -283,5 +291,82 @@ describe('Cartão Parcelado via Link — Provedores, Validações e Links', () =
     assert.ok(translateMpPaymentStatusDetail('rejected', 'cc_rejected_insufficient_amount').includes('limite'));
     assert.ok(translateMpPaymentStatusDetail('rejected', 'cc_rejected_bad_filled_security_code').includes('CVV'));
     assert.ok(translateMpPaymentStatusDetail('rejected', 'cc_rejected_call_for_authorize').includes('autorização'));
+  });
+});
+
+describe('Pagamento com 2 Cartões na Mesma Compra (Split)', () => {
+  it('Divide com soma exata até o último centavo e valida mínimo de R$ 10 por cartão', () => {
+    assert.equal(canUseSplitPayment(19.99), false);
+    assert.equal(canUseSplitPayment(20), true);
+
+    // Valor ímpar em centavos: 1578.63 → 789.31 + 789.32 = 1578.63
+    const half = computeSplitAmounts(1578.63);
+    assert.equal(half.ok, true);
+    if (half.ok) {
+      assert.equal(half.card1Amount, 789.31);
+      assert.equal(half.card2Amount, 789.32);
+      assert.equal(Math.round((half.card1Amount + half.card2Amount) * 100), 157863);
+    }
+
+    // Valor customizado válido
+    const custom = computeSplitAmounts(1500, 1000);
+    assert.equal(custom.ok, true);
+    if (custom.ok) {
+      assert.equal(custom.card1Amount, 1000);
+      assert.equal(custom.card2Amount, 500);
+    }
+
+    // Rejeita < R$ 10 no cartão 1 ou restante < R$ 10 no cartão 2
+    assert.equal(computeSplitAmounts(1500, 9.99).ok, false);
+    assert.equal(computeSplitAmounts(1500, 1495).ok, false);
+  });
+
+  it('Interpreta external_reference de 2 cartões (_p1 e _p2) e preserva referências normais', () => {
+    assert.deepEqual(parseSplitExternalReference('bvcard_a1b2c3d4e5f6_1734000000_p1'), {
+      orderNsu: 'bvcard_a1b2c3d4e5f6_1734000000',
+      part: 1,
+    });
+    assert.deepEqual(parseSplitExternalReference('bvcard_a1b2c3d4e5f6_1734000000_p2'), {
+      orderNsu: 'bvcard_a1b2c3d4e5f6_1734000000',
+      part: 2,
+    });
+    assert.deepEqual(parseSplitExternalReference('bvcard_a1b2c3d4e5f6_1734000000'), {
+      orderNsu: 'bvcard_a1b2c3d4e5f6_1734000000',
+      part: null,
+    });
+  });
+
+  it('Conclui compra apenas quando ambos os cartões estão PAID e nunca regride um cartão já pago', () => {
+    const initial = createInitialSplitState(2000, 1200, 800);
+    const step1 = applySplitPartUpdate(initial, 1, {
+      status: 'PAID',
+      paymentId: 'mp-111',
+      installments: 10,
+      brand: 'visa',
+      lastFour: '4242',
+    });
+    assert.equal(step1.bothPaid, false);
+    assert.equal(step1.totalPaidAmount, 1200);
+
+    // Tentativa de regredir card1 de PAID para PENDING é ignorada
+    const noRegress = applySplitPartUpdate(step1.nextState, 1, { status: 'PENDING' });
+    assert.equal(noRegress.nextState.card1.status, 'PAID');
+
+    // Aprovação do 2º cartão conclui a compra
+    const step2 = applySplitPartUpdate(step1.nextState, 2, {
+      status: 'PAID',
+      paymentId: 'mp-222',
+      installments: 6,
+      brand: 'master',
+      lastFour: '8888',
+    });
+    assert.equal(step2.bothPaid, true);
+    assert.equal(step2.totalPaidAmount, 2000);
+    assert.equal(step2.combinedBrand, 'visa + master');
+
+    const restored = readSplitPaymentState({ splitPayment: step2.nextState });
+    assert.ok(restored);
+    assert.equal(restored.card1.paymentId, 'mp-111');
+    assert.equal(restored.card2.paymentId, 'mp-222');
   });
 });

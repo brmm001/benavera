@@ -11,8 +11,10 @@ import {
 } from '@/lib/card-links/providers';
 import {
   applyCardLinkPaymentStatus,
+  applyCardLinkSplitPartStatus,
   getCardLinkSettings,
 } from '@/lib/card-links/service';
+import { parseSplitExternalReference } from '@/lib/card-links/split';
 import { sql } from '@/lib/benavera-db';
 
 export async function POST(
@@ -56,6 +58,34 @@ export async function POST(
       const externalRef = String(rawPayment.external_reference || '').trim();
       if (!externalRef.startsWith('bvcard_')) {
         return NextResponse.json({ received: true, ignored: 'not_card_link' });
+      }
+
+      // Pagamento dividido em 2 cartões (`_p1` ou `_p2`)
+      const splitRef = parseSplitExternalReference(externalRef);
+      if (splitRef.part) {
+        const partStatus =
+          check.status === 'PAID'
+            ? 'PAID'
+            : check.status === 'CANCELLED' || check.status === 'REFUNDED'
+              ? 'REJECTED'
+              : 'PENDING';
+        const cardLastFour =
+          rawPayment.card && typeof rawPayment.card.last_four_digits === 'string'
+            ? rawPayment.card.last_four_digits
+            : null;
+        const applied = await applyCardLinkSplitPartStatus({
+          orderNsu: splitRef.orderNsu,
+          part: splitRef.part,
+          patch: {
+            status: partStatus,
+            paymentId: check.providerPaymentId || dataId,
+            installments: check.paidInstallments ?? null,
+            brand: check.cardBrand ?? null,
+            lastFour: cardLastFour,
+          },
+          webhookPayload: rawPayment,
+        });
+        return NextResponse.json({ received: true, splitPart: splitRef.part, ...applied });
       }
 
       const applied = await applyCardLinkPaymentStatus({

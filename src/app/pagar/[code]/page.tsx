@@ -15,11 +15,17 @@ import {
   Clock,
   Printer,
   ArrowRight,
+  Layers,
 } from 'lucide-react';
 import {
   TransparentPurchaseCardCheckout,
   type TransparentCardSubmitPayload,
 } from '@/components/TransparentPurchaseCardCheckout';
+import {
+  computeSplitAmounts,
+  MIN_SPLIT_CARD_AMOUNT,
+  type SplitPaymentState,
+} from '@/lib/card-links/split';
 
 function fmtBrl(v: number | null | undefined): string {
   return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(v || 0));
@@ -74,9 +80,13 @@ function PagarCheckoutContent() {
   const [data, setData] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const [payTab, setPayTab] = useState<'CARD' | 'PIX'>('CARD');
+  const [payTab, setPayTab] = useState<'CARD' | 'TWO_CARDS' | 'PIX'>('CARD');
   const [cardError, setCardError] = useState<string | null>(null);
   const [pendingNotice, setPendingNotice] = useState<string | null>(null);
+  const [splitCard1Input, setSplitCard1Input] = useState<string>('');
+  const [lockedCard1Amount, setLockedCard1Amount] = useState<number>(0);
+  const [splitValidationError, setSplitValidationError] = useState<string | null>(null);
+  const [splitSuccessBanner, setSplitSuccessBanner] = useState<string | null>(null);
   const [pixState, setPixState] = useState<ActivePixState | null>(null);
   const [pixLoading, setPixLoading] = useState(false);
   const [pixError, setPixError] = useState<string | null>(null);
@@ -105,6 +115,23 @@ function PagarCheckoutContent() {
             pixLoadedRef.current = true;
             setPixState(d.activePix);
           }
+          const sp = d.splitPayment as SplitPaymentState | null | undefined;
+          const totalGross = Number(d.grossAmount || d.netAmount || 0);
+          if (sp && (sp.card1.status === 'PAID' || sp.card1.status === 'PENDING')) {
+            setPayTab('TWO_CARDS');
+            setLockedCard1Amount(sp.card1.amount);
+            setSplitCard1Input(sp.card1.amount.toFixed(2).replace('.', ','));
+          } else if (totalGross >= 20) {
+            setLockedCard1Amount(prev => {
+              if (prev > 0) return prev;
+              const def = computeSplitAmounts(totalGross);
+              if (def.ok) {
+                setSplitCard1Input(def.card1Amount.toFixed(2).replace('.', ','));
+                return def.card1Amount;
+              }
+              return prev;
+            });
+          }
         }
       } catch {
         if (!silent) setError('Erro de conexão. Tente recarregar a página.');
@@ -123,7 +150,11 @@ function PagarCheckoutContent() {
   // Polling automático a cada 4 segundos enquanto aguarda confirmação de PIX ou cartão em análise
   useEffect(() => {
     if (!data || data.status !== 'PENDING') return;
-    if (!pixState && !pendingNotice) return;
+    const sp = data.splitPayment as SplitPaymentState | null | undefined;
+    const hasPendingSplit = Boolean(
+      sp && (sp.card1.status === 'PENDING' || sp.card2.status === 'PENDING')
+    );
+    if (!pixState && !pendingNotice && !hasPendingSplit) return;
     const timer = setInterval(() => {
       load(true, true);
     }, 4000);
@@ -182,6 +213,81 @@ function PagarCheckoutContent() {
       setPendingNotice(
         d.message ||
           'Seu pagamento está em análise de segurança pelo emissor. Esta página será atualizada automaticamente assim que aprovar.'
+      );
+      await load(false, true);
+    }
+  }
+
+  function applySplitPreset(ratio: number) {
+    const totalGross = Number(data?.grossAmount || data?.netAmount || 0);
+    const desired = Math.round(totalGross * ratio * 100) / 100;
+    const calc = computeSplitAmounts(totalGross, desired);
+    if (!calc.ok) {
+      setSplitValidationError(calc.error);
+      return;
+    }
+    setSplitValidationError(null);
+    setLockedCard1Amount(calc.card1Amount);
+    setSplitCard1Input(calc.card1Amount.toFixed(2).replace('.', ','));
+  }
+
+  function applyCustomSplitInput() {
+    const totalGross = Number(data?.grossAmount || data?.netAmount || 0);
+    const cleaned = splitCard1Input.replace(/[R$\s.]/g, '').replace(',', '.');
+    const parsed = Number(cleaned);
+    const calc = computeSplitAmounts(totalGross, parsed);
+    if (!calc.ok) {
+      setSplitValidationError(calc.error);
+      return;
+    }
+    setSplitValidationError(null);
+    setLockedCard1Amount(calc.card1Amount);
+    setSplitCard1Input(calc.card1Amount.toFixed(2).replace('.', ','));
+  }
+
+  async function handleSplitCardSubmit(splitPart: 1 | 2, payload: TransparentCardSubmitPayload) {
+    setCardError(null);
+    setPendingNotice(null);
+    setSplitSuccessBanner(null);
+
+    const res = await fetch(`/api/pagar/${encodeURIComponent(code)}/pay`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        method: 'CARD_SPLIT',
+        splitPart,
+        ...(splitPart === 1 ? { card1Amount: lockedCard1Amount } : {}),
+        ...payload,
+      }),
+    });
+
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || !d.success) {
+      const msg =
+        d.error ||
+        `Não foi possível aprovar o ${splitPart}º cartão. Revise os dados ou tente outro cartão.`;
+      setCardError(msg);
+      return;
+    }
+
+    if (d.status === 'PAID') {
+      await load(false, true);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    if (d.status === 'PARTIAL_PAID') {
+      setSplitSuccessBanner(
+        d.message || '1º cartão aprovado! Agora informe o 2º cartão para concluir sua compra.'
+      );
+      await load(false, true);
+      return;
+    }
+
+    if (d.status === 'PENDING') {
+      setPendingNotice(
+        d.message ||
+          `O ${splitPart}º cartão está em análise de segurança pelo emissor. Esta página será atualizada automaticamente.`
       );
       await load(false, true);
     }
@@ -332,6 +438,18 @@ function PagarCheckoutContent() {
   const grossAmountNum = Number(data.grossAmount || netAmountNum);
   const pixAmountNum = Number(data.pixAmount || netAmountNum);
   const pixSavings = Math.max(0, Number((grossAmountNum - pixAmountNum).toFixed(2)));
+  const splitState = (data.splitPayment || null) as SplitPaymentState | null;
+  const isCard1Locked = Boolean(
+    splitState && (splitState.card1.status === 'PAID' || splitState.card1.status === 'PENDING')
+  );
+  const activeCard1Amount = isCard1Locked && splitState
+    ? splitState.card1.amount
+    : lockedCard1Amount > 0
+      ? lockedCard1Amount
+      : Math.floor(Math.round(grossAmountNum * 100) / 2) / 100;
+  const activeCard2Amount = isCard1Locked && splitState
+    ? splitState.card2.amount
+    : Math.max(0, Math.round((grossAmountNum - activeCard1Amount) * 100) / 100);
 
   // Prioriza tabela REAL do Mercado Pago (valores idênticos ao seletor do cartão à esquerda)
   const realInstList: Array<{ parcelas: number; valorParcela: number; valorTotal: number }> =
@@ -374,8 +492,8 @@ function PagarCheckoutContent() {
         }
         .bv-method-grid {
           display: grid;
-          grid-template-columns: 1fr 1fr;
-          gap: 12px;
+          grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+          gap: 10px;
         }
         @media (max-width: 880px) {
           .bv-checkout-grid {
@@ -580,11 +698,42 @@ function PagarCheckoutContent() {
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px' }}>
                   <span style={{ color: '#64748b' }}>Forma de pagamento</span>
-                  <strong>
-                    {formatBrandLabel(data.cardBrand)}
-                    {data.paidInstallments ? ` · ${data.paidInstallments}x` : ''}
+                  <strong style={{ textAlign: 'right' }}>
+                    {splitState?.enabled
+                      ? '2 Cartões de Crédito'
+                      : `${formatBrandLabel(data.cardBrand)}${data.paidInstallments ? ` · ${data.paidInstallments}x` : ''}`}
                   </strong>
                 </div>
+                {splitState?.enabled && (
+                  <div
+                    style={{
+                      display: 'grid',
+                      gap: '6px',
+                      padding: '10px 12px',
+                      borderRadius: '10px',
+                      background: '#fff',
+                      border: '1px solid #e2e8f0',
+                      fontSize: '12.5px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                      <span style={{ color: '#475569' }}>
+                        Cartão 1 ({formatBrandLabel(splitState.card1.brand)}
+                        {splitState.card1.lastFour ? ` •••• ${splitState.card1.lastFour}` : ''}
+                        {splitState.card1.installments ? ` · ${splitState.card1.installments}x` : ''})
+                      </span>
+                      <strong style={{ color: '#0f172a' }}>{fmtBrl(splitState.card1.amount)}</strong>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                      <span style={{ color: '#475569' }}>
+                        Cartão 2 ({formatBrandLabel(splitState.card2.brand)}
+                        {splitState.card2.lastFour ? ` •••• ${splitState.card2.lastFour}` : ''}
+                        {splitState.card2.installments ? ` · ${splitState.card2.installments}x` : ''})
+                      </span>
+                      <strong style={{ color: '#0f172a' }}>{fmtBrl(splitState.card2.amount)}</strong>
+                    </div>
+                  </div>
+                )}
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px' }}>
                   <span style={{ color: '#64748b' }}>Confirmado em</span>
                   <strong>{fmtDateTimeBr(data.paidAt)}</strong>
@@ -678,18 +827,19 @@ function PagarCheckoutContent() {
                     </p>
                   </div>
 
-                  {/* Seletor visual Cartão vs PIX (quando Mercado Pago está ativo) */}
-                  {data.transparentPixEnabled && (
+                  {/* Seletor visual: 1 Cartão · 2 Cartões · PIX */}
+                  {(data.transparentPixEnabled || data.splitPaymentEnabled) && !isCard1Locked && (
                     <div className="bv-method-grid" style={{ marginBottom: '22px' }}>
                       <button
                         type="button"
                         onClick={() => {
                           setPayTab('CARD');
                           setPixError(null);
+                          setCardError(null);
                         }}
                         style={{
                           textAlign: 'left',
-                          padding: '15px 16px',
+                          padding: '14px 14px',
                           borderRadius: '14px',
                           border: payTab === 'CARD' ? '2px solid #4338ca' : '1.5px solid #e2e8f0',
                           background:
@@ -706,8 +856,8 @@ function PagarCheckoutContent() {
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
                           <span
                             style={{
-                              width: 34,
-                              height: 34,
+                              width: 32,
+                              height: 32,
                               borderRadius: '10px',
                               background: payTab === 'CARD' ? '#4338ca' : '#f1f5f9',
                               color: payTab === 'CARD' ? '#fff' : '#475569',
@@ -716,99 +866,147 @@ function PagarCheckoutContent() {
                               justifyContent: 'center',
                             }}
                           >
-                            <CreditCard size={18} />
+                            <CreditCard size={17} />
                           </span>
                           <span
                             style={{
-                              fontSize: '11px',
+                              fontSize: '10.5px',
                               fontWeight: 800,
                               color: '#4338ca',
                               background: '#fff',
                               border: '1px solid #c7d2fe',
-                              padding: '2px 8px',
+                              padding: '2px 7px',
                               borderRadius: '99px',
                             }}
                           >
                             Até {data.maxInstallments}x
                           </span>
                         </div>
-                        <div style={{ fontSize: '14.5px', fontWeight: 800, color: '#0f172a' }}>
-                          Cartão de Crédito
+                        <div style={{ fontSize: '14px', fontWeight: 800, color: '#0f172a' }}>
+                          1 Cartão
                         </div>
-                        <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                          Parcele na hora · Visa, Master, Elo, Amex
+                        <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
+                          Valor total em um cartão
                         </div>
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={handleSelectPixTab}
-                        style={{
-                          textAlign: 'left',
-                          padding: '15px 16px',
-                          borderRadius: '14px',
-                          border: payTab === 'PIX' ? '2px solid #059669' : '1.5px solid #e2e8f0',
-                          background:
-                            payTab === 'PIX'
-                              ? 'linear-gradient(135deg, #ecfdf5 0%, #f0fdf4 100%)'
-                              : '#fff',
-                          cursor: 'pointer',
-                          fontFamily: 'inherit',
-                          boxShadow:
-                            payTab === 'PIX' ? '0 8px 20px rgba(5,150,105,0.12)' : 'none',
-                          transition: 'all 0.16s ease',
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
-                          <span
-                            style={{
-                              width: 34,
-                              height: 34,
-                              borderRadius: '10px',
-                              background: payTab === 'PIX' ? '#059669' : '#f1f5f9',
-                              color: payTab === 'PIX' ? '#fff' : '#475569',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                            }}
-                          >
-                            <QrCode size={18} />
-                          </span>
-                          {pixSavings >= 1 ? (
+                      {data.splitPaymentEnabled && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPayTab('TWO_CARDS');
+                            setPixError(null);
+                            setCardError(null);
+                          }}
+                          style={{
+                            textAlign: 'left',
+                            padding: '14px 14px',
+                            borderRadius: '14px',
+                            border: payTab === 'TWO_CARDS' ? '2px solid #7c3aed' : '1.5px solid #e2e8f0',
+                            background:
+                              payTab === 'TWO_CARDS'
+                                ? 'linear-gradient(135deg, #f5f3ff 0%, #faf5ff 100%)'
+                                : '#fff',
+                            cursor: 'pointer',
+                            fontFamily: 'inherit',
+                            boxShadow:
+                              payTab === 'TWO_CARDS' ? '0 8px 20px rgba(124,58,237,0.13)' : 'none',
+                            transition: 'all 0.16s ease',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
+                            <span
+                              style={{
+                                width: 32,
+                                height: 32,
+                                borderRadius: '10px',
+                                background: payTab === 'TWO_CARDS' ? '#7c3aed' : '#f1f5f9',
+                                color: payTab === 'TWO_CARDS' ? '#fff' : '#475569',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
+                            >
+                              <Layers size={17} />
+                            </span>
+                            <span
+                              style={{
+                                fontSize: '10.5px',
+                                fontWeight: 800,
+                                color: '#6d28d9',
+                                background: '#ede9fe',
+                                padding: '2px 7px',
+                                borderRadius: '99px',
+                              }}
+                            >
+                              2 cartões
+                            </span>
+                          </div>
+                          <div style={{ fontSize: '14px', fontWeight: 800, color: '#0f172a' }}>
+                            2 Cartões
+                          </div>
+                          <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
+                            Divida o valor e parcele cada um
+                          </div>
+                        </button>
+                      )}
+
+                      {data.transparentPixEnabled && (
+                        <button
+                          type="button"
+                          onClick={handleSelectPixTab}
+                          style={{
+                            textAlign: 'left',
+                            padding: '14px 14px',
+                            borderRadius: '14px',
+                            border: payTab === 'PIX' ? '2px solid #059669' : '1.5px solid #e2e8f0',
+                            background:
+                              payTab === 'PIX'
+                                ? 'linear-gradient(135deg, #ecfdf5 0%, #f0fdf4 100%)'
+                                : '#fff',
+                            cursor: 'pointer',
+                            fontFamily: 'inherit',
+                            boxShadow:
+                              payTab === 'PIX' ? '0 8px 20px rgba(5,150,105,0.12)' : 'none',
+                            transition: 'all 0.16s ease',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
+                            <span
+                              style={{
+                                width: 32,
+                                height: 32,
+                                borderRadius: '10px',
+                                background: payTab === 'PIX' ? '#059669' : '#f1f5f9',
+                                color: payTab === 'PIX' ? '#fff' : '#475569',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
+                            >
+                              <QrCode size={17} />
+                            </span>
                             <span
                               style={{
                                 fontSize: '10.5px',
                                 fontWeight: 800,
                                 color: '#047857',
                                 background: '#d1fae5',
-                                padding: '2px 8px',
+                                padding: '2px 7px',
                                 borderRadius: '99px',
                               }}
                             >
-                              Economize {fmtBrl(pixSavings)}
+                              {pixSavings >= 1 ? `-${fmtBrl(pixSavings)}` : 'Na hora'}
                             </span>
-                          ) : (
-                            <span
-                              style={{
-                                fontSize: '10.5px',
-                                fontWeight: 800,
-                                color: '#047857',
-                                background: '#d1fae5',
-                                padding: '2px 8px',
-                                borderRadius: '99px',
-                              }}
-                            >
-                              Instantâneo
-                            </span>
-                          )}
-                        </div>
-                        <div style={{ fontSize: '14.5px', fontWeight: 800, color: '#0f172a' }}>
-                          PIX à Vista
-                        </div>
-                        <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                          {fmtBrl(data.pixAmount)} · Aprovação em segundos
-                        </div>
-                      </button>
+                          </div>
+                          <div style={{ fontSize: '14px', fontWeight: 800, color: '#0f172a' }}>
+                            PIX à Vista
+                          </div>
+                          <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
+                            {fmtBrl(data.pixAmount)} · Instantâneo
+                          </div>
+                        </button>
+                      )}
                     </div>
                   )}
 
@@ -1025,6 +1223,245 @@ function PagarCheckoutContent() {
                             {syncing ? 'Verificando…' : 'Já paguei — verificar confirmação'}
                           </button>
                         </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* ── CONTEÚDO ABA 2 CARTÕES NA MESMA COMPRA ──────────────── */}
+                  {payTab === 'TWO_CARDS' && data.transparentCardEnabled && data.mpPublicKey && (
+                    <div>
+                      {/* Indicador de etapas: 1º Cartão -> 2º Cartão */}
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: '1fr 1fr',
+                          gap: '10px',
+                          marginBottom: '16px',
+                        }}
+                      >
+                        <div
+                          style={{
+                            padding: '12px 14px',
+                            borderRadius: '12px',
+                            border:
+                              splitState?.card1.status === 'PAID'
+                                ? '1.5px solid #86efac'
+                                : !isCard1Locked
+                                  ? '2px solid #7c3aed'
+                                  : '1.5px solid #fcd34d',
+                            background:
+                              splitState?.card1.status === 'PAID'
+                                ? '#ecfdf5'
+                                : !isCard1Locked
+                                  ? '#f5f3ff'
+                                  : '#fffbeb',
+                          }}
+                        >
+                          <div style={{ fontSize: '11px', fontWeight: 800, color: splitState?.card1.status === 'PAID' ? '#047857' : '#6d28d9' }}>
+                            {splitState?.card1.status === 'PAID'
+                              ? '✓ 1º CARTÃO APROVADO'
+                              : splitState?.card1.status === 'PENDING'
+                                ? '⏳ 1º CARTÃO EM ANÁLISE'
+                                : 'ETAPA 1 · 1º CARTÃO'}
+                          </div>
+                          <div style={{ fontSize: '17px', fontWeight: 900, color: '#0f172a', marginTop: '2px' }}>
+                            {fmtBrl(activeCard1Amount)}
+                          </div>
+                          {splitState?.card1.brand && (
+                            <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '2px' }}>
+                              {formatBrandLabel(splitState.card1.brand)}
+                              {splitState.card1.lastFour ? ` •••• ${splitState.card1.lastFour}` : ''}
+                              {splitState.card1.installments ? ` · ${splitState.card1.installments}x` : ''}
+                            </div>
+                          )}
+                        </div>
+
+                        <div
+                          style={{
+                            padding: '12px 14px',
+                            borderRadius: '12px',
+                            border: isCard1Locked ? '2px solid #7c3aed' : '1.5px solid #e2e8f0',
+                            background: isCard1Locked ? '#f5f3ff' : '#f8fafc',
+                          }}
+                        >
+                          <div style={{ fontSize: '11px', fontWeight: 800, color: isCard1Locked ? '#6d28d9' : '#64748b' }}>
+                            {isCard1Locked ? 'ETAPA 2 · 2º CARTÃO (AGORA)' : 'ETAPA 2 · 2º CARTÃO'}
+                          </div>
+                          <div style={{ fontSize: '17px', fontWeight: 900, color: '#0f172a', marginTop: '2px' }}>
+                            {fmtBrl(activeCard2Amount)}
+                          </div>
+                          <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
+                            {isCard1Locked ? 'Saldo restante para concluir' : 'Preenchido após o 1º cartão'}
+                          </div>
+                        </div>
+                      </div>
+
+                      {splitSuccessBanner && (
+                        <div
+                          style={{
+                            marginBottom: '14px',
+                            padding: '12px 14px',
+                            borderRadius: '12px',
+                            background: '#ecfdf5',
+                            border: '1px solid #86efac',
+                            color: '#065f46',
+                            fontSize: '13px',
+                            fontWeight: 700,
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '8px',
+                          }}
+                        >
+                          <CheckCircle2 size={17} style={{ flexShrink: 0 }} />
+                          <span>{splitSuccessBanner}</span>
+                        </div>
+                      )}
+
+                      {cardError && (
+                        <div
+                          style={{
+                            marginBottom: '14px',
+                            padding: '12px 14px',
+                            borderRadius: '12px',
+                            background: '#fef2f2',
+                            border: '1px solid #fecaca',
+                            color: '#991b1b',
+                            fontSize: '13px',
+                            lineHeight: 1.5,
+                            display: 'flex',
+                            alignItems: 'flex-start',
+                            gap: '8px',
+                          }}
+                        >
+                          <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: '2px' }} />
+                          <div>
+                            <strong>Pagamento não aprovado:</strong> {cardError}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Escolha da divisão (apenas antes do 1º cartão ser aprovado) */}
+                      {!isCard1Locked && (
+                        <div
+                          style={{
+                            padding: '14px 16px',
+                            borderRadius: '14px',
+                            background: '#f8fafc',
+                            border: '1px solid #e2e8f0',
+                            marginBottom: '18px',
+                          }}
+                        >
+                          <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#1e293b', marginBottom: '10px' }}>
+                            Como deseja dividir os {fmtBrl(grossAmountNum)}?
+                          </div>
+                          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '12px' }}>
+                            {[
+                              { label: '50% / 50%', ratio: 0.5 },
+                              { label: '60% / 40%', ratio: 0.6 },
+                              { label: '70% / 30%', ratio: 0.7 },
+                            ].map(preset => {
+                              const expected = Math.round(grossAmountNum * preset.ratio * 100) / 100;
+                              const isSelected = Math.abs(activeCard1Amount - expected) <= 0.02;
+                              return (
+                                <button
+                                  key={preset.label}
+                                  type="button"
+                                  onClick={() => applySplitPreset(preset.ratio)}
+                                  style={{
+                                    padding: '6px 12px',
+                                    borderRadius: '8px',
+                                    border: isSelected ? '1.5px solid #7c3aed' : '1px solid #cbd5e1',
+                                    background: isSelected ? '#ede9fe' : '#fff',
+                                    color: isSelected ? '#5b21b6' : '#334155',
+                                    fontSize: '12px',
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                    fontFamily: 'inherit',
+                                  }}
+                                >
+                                  {preset.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                            <div style={{ flex: '1 1 160px' }}>
+                              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                                Valor no 1º cartão (R$)
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                value={splitCard1Input}
+                                onChange={e => setSplitCard1Input(e.target.value)}
+                                onKeyDown={e => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    applyCustomSplitInput();
+                                  }
+                                }}
+                                placeholder={`Mín. ${fmtBrl(MIN_SPLIT_CARD_AMOUNT)}`}
+                                style={{
+                                  width: '100%',
+                                  padding: '9px 12px',
+                                  borderRadius: '8px',
+                                  border: '1px solid #cbd5e1',
+                                  fontSize: '14px',
+                                  fontWeight: 700,
+                                  boxSizing: 'border-box',
+                                  fontFamily: 'inherit',
+                                }}
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              onClick={applyCustomSplitInput}
+                              style={{
+                                padding: '10px 14px',
+                                borderRadius: '8px',
+                                border: 'none',
+                                background: '#7c3aed',
+                                color: '#fff',
+                                fontSize: '12.5px',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                                fontFamily: 'inherit',
+                              }}
+                            >
+                              Aplicar valor
+                            </button>
+                          </div>
+
+                          {splitValidationError && (
+                            <div style={{ marginTop: '8px', fontSize: '12px', color: '#b91c1c', fontWeight: 600 }}>
+                              {splitValidationError}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Formulário do Cartão Ativo (Cartão 1 ou Cartão 2) */}
+                      {!isCard1Locked ? (
+                        <TransparentPurchaseCardCheckout
+                          key={`split-1-${activeCard1Amount.toFixed(2)}`}
+                          publicKey={data.mpPublicKey}
+                          amount={activeCard1Amount}
+                          maxInstallments={Number(data.maxInstallments || 18)}
+                          submitLabel={`Pagar 1º cartão (${fmtBrl(activeCard1Amount)})`}
+                          fallbackCheckoutUrl={data.checkoutUrl}
+                          onSwitchToPix={data.transparentPixEnabled ? handleSelectPixTab : undefined}
+                          onSubmitPayment={(p) => handleSplitCardSubmit(1, p)}
+                        />
+                      ) : (
+                        <TransparentPurchaseCardCheckout
+                          key={`split-2-${activeCard2Amount.toFixed(2)}`}
+                          publicKey={data.mpPublicKey}
+                          amount={activeCard2Amount}
+                          maxInstallments={Number(data.maxInstallments || 18)}
+                          submitLabel={`Pagar 2º cartão (${fmtBrl(activeCard2Amount)})`}
+                          onSubmitPayment={(p) => handleSplitCardSubmit(2, p)}
+                        />
                       )}
                     </div>
                   )}
@@ -1280,7 +1717,38 @@ function PagarCheckoutContent() {
                   </div>
 
                   <div style={{ display: 'grid', gap: '10px', paddingTop: '14px', borderTop: '1px solid #f1f5f9', fontSize: '13.5px' }}>
-                    {payTab === 'PIX' && data.transparentPixEnabled ? (
+                    {payTab === 'TWO_CARDS' && data.splitPaymentEnabled ? (
+                      <>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+                          <span style={{ color: '#475569', fontWeight: 600 }}>
+                            1º cartão {splitState?.card1.status === 'PAID' ? '✓' : ''}
+                          </span>
+                          <strong style={{ color: splitState?.card1.status === 'PAID' ? '#047857' : '#0f172a', fontSize: '15px' }}>
+                            {fmtBrl(activeCard1Amount)}
+                          </strong>
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+                          <span style={{ color: '#475569', fontWeight: 600 }}>2º cartão</span>
+                          <strong style={{ color: '#0f172a', fontSize: '15px' }}>
+                            {fmtBrl(activeCard2Amount)}
+                          </strong>
+                        </div>
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'baseline',
+                            paddingTop: '10px',
+                            borderTop: '1px dashed #e2e8f0',
+                          }}
+                        >
+                          <span style={{ fontWeight: 700, color: '#475569' }}>Total da compra</span>
+                          <span style={{ fontSize: '23px', fontWeight: 900, color: '#1c1d4c' }}>
+                            {fmtBrl(grossAmountNum)}
+                          </span>
+                        </div>
+                      </>
+                    ) : payTab === 'PIX' && data.transparentPixEnabled ? (
                       <>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
                           <span style={{ fontWeight: 700, color: '#475569' }}>Total no PIX</span>

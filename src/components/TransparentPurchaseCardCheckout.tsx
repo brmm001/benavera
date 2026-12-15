@@ -105,6 +105,7 @@ interface Props {
   publicKey: string;
   amount: number;
   maxInstallments: number;
+  submitLabel?: string;
   fallbackCheckoutUrl?: string | null;
   onSwitchToPix?: () => void;
   onSubmitPayment: (payload: TransparentCardSubmitPayload) => Promise<void>;
@@ -114,6 +115,7 @@ export function TransparentPurchaseCardCheckout({
   publicKey,
   amount,
   maxInstallments,
+  submitLabel,
   fallbackCheckoutUrl,
   onSwitchToPix,
   onSubmitPayment,
@@ -178,7 +180,7 @@ export function TransparentPurchaseCardCheckout({
                 },
               },
               texts: {
-                formSubmit: 'Pagar agora',
+                formSubmit: submitLabel || 'Pagar agora',
               },
             },
           },
@@ -264,7 +266,7 @@ export function TransparentPurchaseCardCheckout({
         }
       }
     };
-  }, [publicKey, fixedAmount, safeMax, containerId, reloadNonce]);
+  }, [publicKey, fixedAmount, safeMax, submitLabel, containerId, reloadNonce]);
 
   return (
     <div>

@@ -15,6 +15,7 @@ import {
   resolveEffectiveMpPublicKey,
   syncCardPaymentLinkById,
 } from '@/lib/card-links/service';
+import { canUseSplitPayment, readSplitPaymentState } from '@/lib/card-links/split';
 
 interface RealInstallmentOption {
   parcelas: number;
@@ -129,6 +130,11 @@ export async function GET(
 
     const maxInstallments = Number(row.max_installments || 18);
     const grossAmount = Number(row.gross_amount || 0);
+    const splitPayment = readSplitPaymentState(meta);
+    const transparentCardEnabled = Boolean(isPendingActive && mpReady && mpPublicKey);
+    const splitPaymentEnabled = Boolean(
+      transparentCardEnabled && canUseSplitPayment(grossAmount || Number(row.net_amount || 0))
+    );
     const realInstallments =
       isPendingActive && mpReady && mpPublicKey
         ? await fetchRealMpInstallments({
@@ -178,8 +184,10 @@ export async function GET(
         realInstallments,
         checkoutUrl: isPendingActive ? row.checkout_url : null,
         mpPublicKey: isPendingActive && mpPublicKey ? mpPublicKey : null,
-        transparentCardEnabled: Boolean(isPendingActive && mpReady && mpPublicKey),
+        transparentCardEnabled,
         transparentPixEnabled: Boolean(isPendingActive && mpReady),
+        splitPaymentEnabled,
+        splitPayment,
         activePix,
         providerLabel: providerMeta.shortLabel,
         paidInstallments: row.paid_installments ? Number(row.paid_installments) : null,

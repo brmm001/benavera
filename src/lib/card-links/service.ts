@@ -23,6 +23,13 @@ import {
   getProvidersAvailability,
   resolveConfiguredProvider,
 } from './providers';
+import {
+  applySplitPartUpdate,
+  readSplitPaymentState,
+  type SplitCardPart,
+  type SplitPaymentState,
+} from './split';
+import { getMpPayment } from '@/lib/mercadopago';
 
 const DEFAULT_SETTINGS: CardLinkSettingsDTO = {
   active_provider: 'mercadopago',
@@ -373,12 +380,124 @@ export async function applyCardLinkPaymentStatus(params: {
   return { updated: true, linkId: String(existing.id), newlyPaid };
 }
 
+/**
+ * Atualiza o status de uma das partes (Cartão 1 ou Cartão 2) de um pagamento dividido.
+ * Só conclui o link como `PAID` (e libera o repasse à clínica) quando AMBOS os cartões estão `PAID`.
+ */
+export async function applyCardLinkSplitPartStatus(params: {
+  orderNsu: string;
+  part: 1 | 2;
+  patch: Partial<SplitCardPart>;
+  stateOverride?: SplitPaymentState;
+  webhookPayload?: unknown;
+}): Promise<{
+  updated: boolean;
+  bothPaid: boolean;
+  splitState: SplitPaymentState | null;
+}> {
+  const rows = await sql`
+    SELECT id, status, metadata, provider_order_nsu
+    FROM card_payment_links
+    WHERE provider_order_nsu = ${params.orderNsu}
+    LIMIT 1
+  `;
+  const existing = rows[0];
+  if (!existing) return { updated: false, bothPaid: false, splitState: null };
+
+  const meta =
+    existing.metadata && typeof existing.metadata === 'object'
+      ? ({ ...(existing.metadata as Record<string, unknown>) } as Record<string, unknown>)
+      : {};
+
+  const currentSplit = params.stateOverride || readSplitPaymentState(meta);
+  if (!currentSplit) return { updated: false, bothPaid: false, splitState: null };
+
+  const { nextState, bothPaid, totalPaidAmount, combinedBrand } = applySplitPartUpdate(
+    currentSplit,
+    params.part,
+    params.patch
+  );
+
+  meta.splitPayment = nextState;
+
+  await sql`
+    UPDATE card_payment_links
+    SET
+      metadata = ${JSON.stringify(meta)}::jsonb,
+      provider_payment_id = COALESCE(${params.patch.paymentId || null}, provider_payment_id),
+      updated_at = NOW()
+    WHERE id = ${String(existing.id)}::uuid
+  `;
+
+  if (bothPaid && String(existing.status) !== 'PAID') {
+    const combinedPaymentIds = [nextState.card1.paymentId, nextState.card2.paymentId]
+      .filter(Boolean)
+      .join(',');
+
+    await applyCardLinkPaymentStatus({
+      orderNsu: params.orderNsu,
+      status: 'PAID',
+      providerPaymentId: combinedPaymentIds || null,
+      paidAmount: totalPaidAmount,
+      paidInstallments: nextState.card1.installments ?? nextState.card2.installments ?? 1,
+      cardBrand: combinedBrand,
+      webhookPayload: params.webhookPayload ?? { splitPayment: nextState },
+    });
+  }
+
+  return { updated: true, bothPaid, splitState: nextState };
+}
+
 export async function syncCardPaymentLinkById(id: string) {
   const rows = await sql`SELECT * FROM card_payment_links WHERE id = ${id}::uuid LIMIT 1`;
   const link = rows[0];
   if (!link) return null;
 
   if (String(link.status) === 'PAID') {
+    return { link, synced: false };
+  }
+
+  // Se há pagamento dividido em 2 cartões com alguma parte PENDING, sincronizar cada parte no Mercado Pago
+  const splitState = readSplitPaymentState(link.metadata);
+  if (splitState && normalizeCardLinkProvider(link.provider) === 'mercadopago') {
+    let anySynced = false;
+    for (const part of [1, 2] as const) {
+      const cardPart = part === 1 ? splitState.card1 : splitState.card2;
+      if (cardPart.paymentId && cardPart.status === 'PENDING') {
+        try {
+          const mp = await getMpPayment(cardPart.paymentId);
+          const st = String(mp.status || '').toLowerCase();
+          if (st === 'approved') {
+            await applyCardLinkSplitPartStatus({
+              orderNsu: String(link.provider_order_nsu),
+              part,
+              patch: {
+                status: 'PAID',
+                paymentId: String(mp.id),
+                installments: mp.installments ? Number(mp.installments) : cardPart.installments,
+                brand: mp.payment_method_id ? String(mp.payment_method_id) : cardPart.brand,
+                paidAt: new Date().toISOString(),
+              },
+              webhookPayload: mp,
+            });
+            anySynced = true;
+          } else if (st === 'rejected' || st === 'cancelled') {
+            await applyCardLinkSplitPartStatus({
+              orderNsu: String(link.provider_order_nsu),
+              part,
+              patch: { status: 'REJECTED' },
+            });
+            anySynced = true;
+          }
+        } catch {
+          // silencioso
+        }
+      }
+    }
+    if (anySynced) {
+      const freshSplit = await sql`SELECT * FROM card_payment_links WHERE id = ${id}::uuid LIMIT 1`;
+      return { link: freshSplit[0] || link, synced: true, paid: String(freshSplit[0]?.status) === 'PAID' };
+    }
     return { link, synced: false };
   }
 
