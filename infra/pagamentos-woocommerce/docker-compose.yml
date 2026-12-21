@@ -1,0 +1,165 @@
+# Benavera — Stack Auxiliar Isolada de Pagamentos (pagamentos.benavera.com.br)
+# WordPress + WooCommerce + Plugin Oficial Pagaleve (wc-pagaleve) + MariaDB + Caddy HTTPS + Backup diário.
+# NÃO interfere no site principal da Benavera (Next.js / Vercel / Neon).
+
+services:
+  db:
+    image: mariadb:11.4
+    container_name: benavera_pagamentos_db
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --innodb-buffer-pool-size=256M
+      - --max-connections=100
+    environment:
+      MARIADB_DATABASE: ${WORDPRESS_DB_NAME:-benavera_pagamentos}
+      MARIADB_USER: ${WORDPRESS_DB_USER:-benavera_wp}
+      MARIADB_PASSWORD: ${WORDPRESS_DB_PASSWORD:?Defina WORDPRESS_DB_PASSWORD no arquivo .env}
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:?Defina MARIADB_ROOT_PASSWORD no arquivo .env}
+    volumes:
+      - mariadb_data:/var/lib/mysql
+    networks:
+      - pagamentos_internal
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  wordpress:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: benavera_pagamentos_wp
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_NAME: ${WORDPRESS_DB_NAME:-benavera_pagamentos}
+      WORDPRESS_DB_USER: ${WORDPRESS_DB_USER:-benavera_wp}
+      WORDPRESS_DB_PASSWORD: ${WORDPRESS_DB_PASSWORD:?Defina WORDPRESS_DB_PASSWORD no arquivo .env}
+      WORDPRESS_TABLE_PREFIX: ${WORDPRESS_TABLE_PREFIX:-bvpg_}
+      WORDPRESS_DEBUG: 0
+      # Confia em X-Forwarded-Proto do Caddy e força HTTPS + endurecimento
+      WORDPRESS_CONFIG_EXTRA: |
+        if (isset($$_SERVER['HTTP_X_FORWARDED_PROTO']) && strpos($$_SERVER['HTTP_X_FORWARDED_PROTO'], 'https') !== false) {
+          $$_SERVER['HTTPS'] = 'on';
+        }
+        define('DISALLOW_FILE_EDIT', true);
+        define('WP_AUTO_UPDATE_CORE', 'minor');
+        define('WP_POST_REVISIONS', 5);
+        define('EMPTY_TRASH_DAYS', 15);
+        define('FORCE_SSL_ADMIN', filter_var(getenv('WP_FORCE_SSL_ADMIN') ?: 'true', FILTER_VALIDATE_BOOLEAN));
+        define('BENAVERA_MAIN_SITE_URL', getenv('BENAVERA_MAIN_SITE_URL') ?: 'https://www.benavera.com.br');
+        define('BENAVERA_PAGALEVE_MODE', getenv('PAGALEVE_ENVIRONMENT') ?: 'sandbox');
+      WP_FORCE_SSL_ADMIN: ${WP_FORCE_SSL_ADMIN:-true}
+      WP_AUTO_BOOTSTRAP: "false"
+      BENAVERA_MAIN_SITE_URL: ${BENAVERA_MAIN_SITE_URL:-https://www.benavera.com.br}
+      PAGALEVE_ENVIRONMENT: ${PAGALEVE_ENVIRONMENT:-sandbox}
+    volumes:
+      - wp_html:/var/www/html
+    networks:
+      - pagamentos_internal
+
+  # Provisionamento automático e idempotente (instala WP pt_BR, WooCommerce, wc-pagaleve em Sandbox, guest checkout e webhook)
+  wp-bootstrap:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: benavera_pagamentos_bootstrap
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+      wordpress:
+        condition: service_started
+    entrypoint: ["/usr/local/bin/benavera-wp-bootstrap.sh"]
+    environment:
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_NAME: ${WORDPRESS_DB_NAME:-benavera_pagamentos}
+      WORDPRESS_DB_USER: ${WORDPRESS_DB_USER:-benavera_wp}
+      WORDPRESS_DB_PASSWORD: ${WORDPRESS_DB_PASSWORD:?Defina WORDPRESS_DB_PASSWORD no arquivo .env}
+      WP_SITE_URL: ${WP_SITE_URL:-https://pagamentos.benavera.com.br}
+      WP_SITE_TITLE: ${WP_SITE_TITLE:-Benavera Pagamentos}
+      WP_ADMIN_USER: ${WP_ADMIN_USER:-benavera_admin}
+      WP_ADMIN_PASSWORD: ${WP_ADMIN_PASSWORD:?Defina WP_ADMIN_PASSWORD no arquivo .env}
+      WP_ADMIN_EMAIL: ${WP_ADMIN_EMAIL:-financeiro@benavera.com.br}
+      PAGALEVE_ENVIRONMENT: ${PAGALEVE_ENVIRONMENT:-sandbox}
+      PAGALEVE_API_USER: ${PAGALEVE_API_USER:-}
+      PAGALEVE_API_PASSWORD: ${PAGALEVE_API_PASSWORD:-}
+      BENAVERA_WEBHOOK_URL: ${BENAVERA_WEBHOOK_URL:-https://www.benavera.com.br/api/webhooks/pagaleve-woo}
+      BENAVERA_WC_WEBHOOK_SECRET: ${BENAVERA_WC_WEBHOOK_SECRET:-}
+      BENAVERA_MAIN_SITE_URL: ${BENAVERA_MAIN_SITE_URL:-https://www.benavera.com.br}
+    volumes:
+      - wp_html:/var/www/html
+    networks:
+      - pagamentos_internal
+
+  # Reverse Proxy com HTTPS automático Let's Encrypt (TLS 1.3) para pagamentos.benavera.com.br
+  caddy:
+    image: caddy:2.9-alpine
+    container_name: benavera_pagamentos_caddy
+    restart: unless-stopped
+    depends_on:
+      - wordpress
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp"
+    environment:
+      PAGAMENTOS_SITE_ADDRESS: ${PAGAMENTOS_SITE_ADDRESS:-pagamentos.benavera.com.br}
+      ACME_EMAIL: ${ACME_EMAIL:-financeiro@benavera.com.br}
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - pagamentos_internal
+
+  # Backup automático diário (MariaDB dump + wp-content) com retenção configurável
+  backup:
+    image: mariadb:11.4
+    container_name: benavera_pagamentos_backup
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      WORDPRESS_DB_HOST: db
+      WORDPRESS_DB_NAME: ${WORDPRESS_DB_NAME:-benavera_pagamentos}
+      WORDPRESS_DB_USER: ${WORDPRESS_DB_USER:-benavera_wp}
+      WORDPRESS_DB_PASSWORD: ${WORDPRESS_DB_PASSWORD:?Defina WORDPRESS_DB_PASSWORD no arquivo .env}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
+    volumes:
+      - wp_html:/var/www/html:ro
+      - ./backups:/backups
+      - ./scripts/backup.sh:/usr/local/bin/benavera-backup.sh:ro
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        chmod +x /usr/local/bin/benavera-backup.sh 2>/dev/null || true
+        while true; do
+          /bin/bash /usr/local/bin/benavera-backup.sh || echo "[Backup] Aviso: ciclo de backup falhou"
+          sleep "$${BACKUP_INTERVAL_SECONDS:-86400}"
+        done
+    networks:
+      - pagamentos_internal
+
+volumes:
+  mariadb_data:
+    driver: local
+  wp_html:
+    driver: local
+  caddy_data:
+    driver: local
+  caddy_config:
+    driver: local
+
+networks:
+  pagamentos_internal:
+    driver: bridge

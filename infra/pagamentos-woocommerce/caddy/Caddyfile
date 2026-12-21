@@ -1,0 +1,37 @@
+# Caddyfile — HTTPS automático (Let's Encrypt) + Hardening para pagamentos.benavera.com.br
+# Para testes locais em Docker Desktop sem domínio público, defina PAGAMENTOS_SITE_ADDRESS=:8088 no .env
+
+{
+	email {$ACME_EMAIL:financeiro@benavera.com.br}
+}
+
+{$PAGAMENTOS_SITE_ADDRESS:pagamentos.benavera.com.br} {
+	encode zstd gzip
+
+	# Bloqueia endpoints sensíveis do WordPress
+	@blocked {
+		path /xmlrpc.php /wp-config.php /readme.html /license.txt /.htaccess* /.git*
+		path /wp-content/uploads/*.php
+		path /wp-includes/*.php
+	}
+	respond @blocked 403
+
+	# Cabeçalhos de segurança + bloqueio de indexação pública do subdomínio transacional
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		X-Robots-Tag "noindex, nofollow, noarchive"
+		-Server
+		-X-Powered-By
+	}
+
+	reverse_proxy wordpress:80 {
+		header_up Host {host}
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+}

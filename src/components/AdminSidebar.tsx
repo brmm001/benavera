@@ -10,6 +10,7 @@ const NAV_ITEMS = [
   { href: '/admin/solicitacoes', label: 'Solicitações', icon: '📄' },
   { href: '/admin/cartao-links', label: 'Cartão via Link', icon: '💳' },
   { href: '/admin/boletos', label: 'Boleto & Antecipação', icon: '🧾' },
+  { href: '/admin/pix-parcelado', label: 'Pix Parcelado', icon: '⚡' },
   { href: '/admin/clinicas', label: 'Clínicas', icon: '🏥' },
   { href: '/admin/planos', label: 'Planos & Módulos', icon: '⚡' },
   { href: '/admin/credenciamentos', label: 'Credenciamentos', icon: '🪪' },

@@ -1,0 +1,51 @@
+# Render Blueprint — Infraestrutura Auxiliar Benavera (WordPress + WooCommerce + Pagaleve)
+# Deploy 100% isolado do site principal (Next.js na Vercel).
+# Para subir gratuitamente no Render:
+#   1. Crie um banco MySQL/MariaDB gratuito (ex.: TiDB Cloud Starter — 5 GB grátis sem cartão).
+#   2. No Render: New -> Blueprint -> selecione o repositório brmm001/benavera.
+#   3. Preencha os 5 campos abaixo (host/banco/usuário/senha MySQL e senha do wp-admin).
+#   4. Acesse https://benavera-pagamentos.onrender.com/wp-admin para concluir a conta Pagaleve.
+#   5. Quando apontar pagamentos.benavera.com.br no Render, adicione WP_SITE_URL=https://pagamentos.benavera.com.br.
+
+services:
+  - type: web
+    name: benavera-pagamentos
+    runtime: docker
+    plan: free
+    rootDir: infra/pagamentos-woocommerce
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /benavera-healthz.php
+    envVars:
+      - key: WP_AUTO_BOOTSTRAP
+        value: "true"
+      - key: WP_SITE_TITLE
+        value: "Benavera Pagamentos"
+      - key: WP_ADMIN_USER
+        value: "benavera_admin"
+      - key: WP_ADMIN_EMAIL
+        value: "financeiro@benavera.com.br"
+      - key: WP_FORCE_SSL_ADMIN
+        value: "true"
+      - key: WORDPRESS_TABLE_PREFIX
+        value: "bvpg_"
+      - key: WORDPRESS_DB_SSL
+        value: "true"
+      - key: PAGALEVE_ENVIRONMENT
+        value: "sandbox"
+      - key: BENAVERA_MAIN_SITE_URL
+        value: "https://www.benavera.com.br"
+      - key: BENAVERA_WEBHOOK_URL
+        value: "https://www.benavera.com.br/api/webhooks/pagaleve-woo"
+      - key: BENAVERA_WC_WEBHOOK_SECRET
+        generateValue: true
+      # Preencher no painel do Render (nunca versionar senhas no Git):
+      - key: WORDPRESS_DB_HOST
+        sync: false
+      - key: WORDPRESS_DB_NAME
+        sync: false
+      - key: WORDPRESS_DB_USER
+        sync: false
+      - key: WORDPRESS_DB_PASSWORD
+        sync: false
+      - key: WP_ADMIN_PASSWORD
+        sync: false

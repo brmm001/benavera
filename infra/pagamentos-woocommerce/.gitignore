@@ -1,0 +1,7 @@
+# Nunca versionar credenciais reais ou backups do banco MariaDB
+.env
+.env.local
+backups/
+*.sql
+*.sql.gz
+*.tar.gz

@@ -23,6 +23,7 @@ import {
   Heart,
   Sliders,
   CreditCard,
+  QrCode,
   Settings,
   UserCog,
   Plus,
@@ -137,6 +138,7 @@ export function ClinicSidebar({
           { href: '/financiamentos', label: 'Financiamentos', icon: FileText },
           { href: '/cartao-link', label: 'Cartão via Link', icon: CreditCard },
           { href: '/boleto-parcelado', label: 'Boleto Parcelado', icon: FileCheck },
+          { href: '/pix-parcelado', label: 'Pix Parcelado', icon: QrCode },
           { href: '/repasses', label: 'Repasses', icon: Wallet },
         ],
     pacientes_orcamentos: [{ href: '/pacientes', label: 'Pacientes', icon: Heart }],
@@ -173,6 +175,13 @@ export function ClinicSidebar({
         href: '/boleto-parcelado',
         label: 'Boleto Parcelado',
         icon: FileCheck,
+      });
+    }
+    if (!grouped.financiamentos.some((i) => i.href === '/pix-parcelado')) {
+      grouped.financiamentos.push({
+        href: '/pix-parcelado',
+        label: 'Pix Parcelado',
+        icon: QrCode,
       });
     }
   }
