@@ -65,6 +65,13 @@ RUN { \
   && a2enconf benavera-security \
   && a2enmod rewrite headers expires
 
+# O callback WooCommerce traz token na query. Não copiar a query nem o Referer
+# para o stdout do Apache. Mantém método, caminho, status, tempo e tamanho.
+RUN echo 'LogFormat "%a %t %m %U %H %>s %B %D" bv_path' >> /etc/apache2/conf-available/benavera-security.conf \
+  && sed -ri 's/^([[:space:]]*CustomLog[[:space:]]+[^[:space:]]+)[[:space:]]+combined[[:space:]]*$/\1 bv_path/' /etc/apache2/sites-available/000-default.conf \
+  && grep -q 'CustomLog.*bv_path' /etc/apache2/sites-available/000-default.conf \
+  && apache2ctl configtest
+
 # Copia Must-Use Plugin, healthcheck leve (sem dependência de DB) e scripts de boot
 COPY wp-content/mu-plugins/benavera-pagaleve-bridge.php /usr/src/benavera-mu-plugins/benavera-pagaleve-bridge.php
 COPY scripts/benavera-healthz.php /usr/src/benavera-healthz.php
