@@ -17,15 +17,24 @@ if [ -z "${WORDPRESS_DB_HOST:-}" ] || [ -z "${WORDPRESS_DB_USER:-}" ] || [ -z "$
 fi
 
 log "Aguardando wp-config.php e conexão com MySQL/MariaDB..."
+# Usa a conexão PHP do WordPress, incluindo as opções TLS da instalação.
+db_ready() {
+  php -r '
+    define("SHORTINIT", true);
+    require "/var/www/html/wp-load.php";
+    global $wpdb;
+    if ((string) $wpdb->get_var("SELECT 1") === "1") echo "BV_READY";
+  ' 2>/dev/null | grep -qx BV_READY
+}
 for _ in $(seq 1 60); do
-  if [ -f "${WP_PATH}/wp-config.php" ] && wp db check --path="${WP_PATH}" --allow-root >/dev/null 2>&1; then
+  if [ -f "${WP_PATH}/wp-config.php" ] && db_ready >/dev/null 2>&1; then
     break
   fi
   sleep 2
 done
 
-if ! wp db check --path="${WP_PATH}" --allow-root >/dev/null 2>&1; then
-  log "AVISO: Banco MySQL/MariaDB não respondeu ainda. Verifique WORDPRESS_DB_HOST/USER/PASSWORD/NAME."
+if ! db_ready >/dev/null 2>&1; then
+  log "Falha em SELECT 1 via WordPress. Verifique configuração, banco e TLS."
   exit 1
 fi
 
@@ -33,7 +42,7 @@ fi
 mkdir -p "${WP_PATH}/wp-content/mu-plugins" "${WP_PATH}/wp-content/plugins"
 cp -f /usr/src/benavera-mu-plugins/benavera-pagaleve-bridge.php \
       "${WP_PATH}/wp-content/mu-plugins/benavera-pagaleve-bridge.php"
-for plugin_dir in woocommerce wc-pagaleve; do
+for plugin_dir in woocommerce woocommerce-extra-checkout-fields-for-brazil wc-pagaleve; do
   if [ -d "/usr/src/benavera-plugins/${plugin_dir}" ] && [ ! -d "${WP_PATH}/wp-content/plugins/${plugin_dir}" ]; then
     cp -a "/usr/src/benavera-plugins/${plugin_dir}" "${WP_PATH}/wp-content/plugins/${plugin_dir}"
   fi
@@ -90,7 +99,7 @@ if ! wp plugin is-installed woocommerce --path="${WP_PATH}" --allow-root >/dev/n
   log "Baixando WooCommerce oficial..."
   wp plugin install woocommerce --activate --path="${WP_PATH}" --allow-root
 else
-  wp plugin activate woocommerce --path="${WP_PATH}" --allow-root || true
+  wp plugin activate woocommerce --path="${WP_PATH}" --allow-root
 fi
 
 # Configura WooCommerce para Brasil (BRL) e Checkout Guest-Only (paciente nunca precisa criar conta)
@@ -113,37 +122,30 @@ wp option update woocommerce_ship_to_countries "disabled" --path="${WP_PATH}" --
 # Garante criação das páginas essenciais do WooCommerce (incluindo /checkout/)
 wp wc tool run install_pages --user="${WP_ADMIN_USER:-benavera_admin}" --path="${WP_PATH}" --allow-root >/dev/null 2>&1 || true
 
-# 3. Ativa o plugin oficial da Pagaleve (slug WordPress.org: wc-pagaleve)
-if ! wp plugin is-installed wc-pagaleve --path="${WP_PATH}" --allow-root >/dev/null 2>&1; then
-  log "Baixando plugin oficial da Pagaleve (wc-pagaleve)..."
-  wp plugin install wc-pagaleve --activate --path="${WP_PATH}" --allow-root
-else
-  log "Plugin oficial wc-pagaleve pré-instalado — garantindo ativação..."
-  wp plugin activate wc-pagaleve --path="${WP_PATH}" --allow-root || true
-fi
-
-# Configura Pagaleve em modo SANDBOX por padrão (nunca habilita transações reais sem autorização)
+# 3. Ativação em ordem de dependência. Não suprimir erros nem substituir chaves.
 PAGALEVE_ENV="${PAGALEVE_ENVIRONMENT:-sandbox}"
-log "Preparando configuração inicial do plugin Pagaleve (ambiente: ${PAGALEVE_ENV})..."
-wp eval '
-  $env = getenv("PAGALEVE_ENVIRONMENT") ?: "sandbox";
-  $isProduction = ($env === "production");
-  $apiUser = trim((string) getenv("PAGALEVE_API_USER"));
-  $apiPass = trim((string) getenv("PAGALEVE_API_PASSWORD"));
-
-  $opts = get_option("woocommerce_pagaleve_settings", []);
-  if (!is_array($opts)) { $opts = []; }
-
-  if (!isset($opts["enabled"])) { $opts["enabled"] = "yes"; }
-  if (!isset($opts["title"])) { $opts["title"] = "Pix Parcelado — Pagaleve"; }
-  if (!isset($opts["environment"])) { $opts["environment"] = $isProduction ? "production" : "sandbox"; }
-  if (!isset($opts["debug"])) { $opts["debug"] = "yes"; }
-  if (!isset($opts["cron_time"])) { $opts["cron_time"] = "15"; }
-  if ($apiUser !== "" && empty($opts["username"])) { $opts["username"] = $apiUser; }
-  if ($apiPass !== "" && empty($opts["password"])) { $opts["password"] = $apiPass; }
-
-  update_option("woocommerce_pagaleve_settings", $opts);
-' --path="${WP_PATH}" --allow-root || true
+[[ "$PAGALEVE_ENV" == sandbox || "$PAGALEVE_ENV" == production ]] || exit 1
+wp_cmd=(wp --path="$WP_PATH" --allow-root)
+"${wp_cmd[@]}" plugin is-active woocommerce
+"${wp_cmd[@]}" plugin activate woocommerce-extra-checkout-fields-for-brazil
+"${wp_cmd[@]}" plugin is-active woocommerce-extra-checkout-fields-for-brazil
+"${wp_cmd[@]}" eval '
+  if (!class_exists("Extra_Checkout_Fields_For_Brazil") || version_compare(WC()->version,"10.0.0","<")) {
+    WP_CLI::error("Verifique as dependências do Pagaleve.");
+  }
+  $mode = getenv("PAGALEVE_ENVIRONMENT") ?: "sandbox";
+  if (get_option("wc_pagaleve_settings_environment", $mode) !== $mode) {
+    WP_CLI::error("Ambiente divergente. Revise o painel antes de alterar.");
+  }
+  add_option("wc_pagaleve_settings_environment", $mode);
+'
+"${wp_cmd[@]}" plugin activate wc-pagaleve
+"${wp_cmd[@]}" plugin is-active wc-pagaleve
+"${wp_cmd[@]}" eval '
+  if (!isset(WC()->payment_gateways()->payment_gateways()["pagaleve-pix"])) {
+    WP_CLI::error("Gateway Pix Parcelado ausente.");
+  }
+'
 
 # 4. Cria produto base virtual/oculto para fallback de pedidos dinâmicos Benavera
 wp eval '

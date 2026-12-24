@@ -12,6 +12,20 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+// Evita persistir dados do checkout, credenciais e URLs privadas em WC_Logger.
+add_filter('woocommerce_logger_log_message', static function ($message, $level, $context) {
+    return stripos((string) ($context['source'] ?? ''), 'pagaleve') !== false ? null : $message;
+}, PHP_INT_MAX, 3);
+
+// Permite reabrir a interface nativa sem reativar o plugin ou transmitir dados.
+add_filter('plugin_action_links_wc-pagaleve/wc-pagaleve.php', static function ($links) {
+    if (current_user_can('manage_woocommerce')) {
+        $url = admin_url('admin.php?page=wc-settings&tab=pagaleve-settings&wc-pagaleve-onboarding=true');
+        $links[] = '<a href="' . esc_url($url) . '">Abrir cadastro Pagaleve</a>';
+    }
+    return $links;
+});
+
 // 1. Hardening básico de WordPress
 add_filter('xmlrpc_enabled', '__return_false');
 remove_action('wp_head', 'wp_generator');
@@ -275,6 +289,7 @@ add_action('rest_api_init', function () {
                 'wordpress'        => get_bloginfo('version'),
                 'woocommerce'      => $wcActive && defined('WC_VERSION') ? WC_VERSION : null,
                 'woocommerceActive'=> $wcActive,
+                'brazilFieldsActive' => class_exists('Extra_Checkout_Fields_For_Brazil'),
                 'pagaleveActive'   => $pagaleveActive,
                 'pagaleveVersion'  => $pagaleveVersion,
                 'pagaleveGateways' => $pagaleveGateways,

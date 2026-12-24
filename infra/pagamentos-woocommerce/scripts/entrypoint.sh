@@ -51,7 +51,7 @@ sync_bundled_assets() {
   cp -f /usr/src/benavera-mu-plugins/benavera-pagaleve-bridge.php \
         "${wp_path}/wp-content/mu-plugins/benavera-pagaleve-bridge.php"
 
-  for plugin_dir in woocommerce wc-pagaleve; do
+  for plugin_dir in woocommerce woocommerce-extra-checkout-fields-for-brazil wc-pagaleve; do
     if [ -d "/usr/src/benavera-plugins/${plugin_dir}" ] && [ ! -d "${wp_path}/wp-content/plugins/${plugin_dir}" ]; then
       echo "[Benavera Entrypoint] Copiando plugin pré-instalado: ${plugin_dir}..."
       cp -a "/usr/src/benavera-plugins/${plugin_dir}" "${wp_path}/wp-content/plugins/${plugin_dir}"

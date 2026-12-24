@@ -2,7 +2,7 @@
 # Compatível tanto com Docker Compose (VPS / Oracle Cloud Always Free) quanto com Render Free Docker Web Service.
 # Pré-instala WooCommerce oficial e o plugin oficial Pagaleve (wc-pagaleve) na imagem para boot rápido e resiliência.
 
-FROM wordpress:6.7-php8.3-apache
+FROM wordpress:7.2.0-php8.3-apache
 
 # Utilitários mínimos + CA certificates (para MySQL/MariaDB com SSL como TiDB Cloud) + mariadb-client
 RUN apt-get update \
@@ -23,12 +23,15 @@ RUN curl -fsSL https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-
 # Pré-baixa plugins oficiais do WordPress.org (WooCommerce + Pagaleve wc-pagaleve >= 1.6.10)
 # Mantidos em /usr/src/benavera-plugins para sobreviver a reinícios mesmo em hosts sem disco persistente (ex.: Render Free)
 RUN mkdir -p /usr/src/benavera-plugins \
-  && curl -fsSL https://downloads.wordpress.org/plugin/woocommerce.latest-stable.zip -o /tmp/woocommerce.zip \
+  && curl -fsSL https://downloads.wordpress.org/plugin/woocommerce.11.4.1.zip -o /tmp/woocommerce.zip \
   && unzip -q /tmp/woocommerce.zip -d /usr/src/benavera-plugins \
   && rm -f /tmp/woocommerce.zip \
-  && curl -fsSL https://downloads.wordpress.org/plugin/wc-pagaleve.latest-stable.zip -o /tmp/wc-pagaleve.zip \
+  && curl -fsSL https://downloads.wordpress.org/plugin/wc-pagaleve.1.7.1.zip -o /tmp/wc-pagaleve.zip \
   && unzip -q /tmp/wc-pagaleve.zip -d /usr/src/benavera-plugins \
   && rm -f /tmp/wc-pagaleve.zip \
+  && curl -fsSL https://downloads.wordpress.org/plugin/woocommerce-extra-checkout-fields-for-brazil.4.0.2.zip -o /tmp/brazil.zip \
+  && unzip -q /tmp/brazil.zip -d /usr/src/benavera-plugins \
+  && rm -f /tmp/brazil.zip \
   && ls -la /usr/src/benavera-plugins
 
 # Hardening PHP + requisitos recomendados WooCommerce & Pagaleve (>= 256M)

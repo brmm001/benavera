@@ -254,7 +254,8 @@ export async function createDynamicWooOrder(params: {
   const { firstName, lastName } = splitName(params.patientName);
   const phoneDigits = onlyDigits(params.patientPhone);
   const cpfDigits = onlyDigits(params.patientCpfDigits);
-  const methodId = String(params.paymentMethod || 'pagaleve').trim() || 'pagaleve';
+  const requested = String(params.paymentMethod || '').trim();
+  const methodId = !requested || requested === 'pagaleve' ? 'pagaleve-pix' : requested;
 
   const metaData: Array<{ key: string; value: string }> = [
     { key: '_benavera_operation_code', value: params.operationCode },

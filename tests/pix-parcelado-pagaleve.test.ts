@@ -265,6 +265,7 @@ describe('Pix Parcelado — Cliente REST WooCommerce (Criação Dinâmica de Ped
       assert.equal(capturedUrl, 'https://pagamentos.benavera.com.br/wp-json/wc/v3/orders');
       assert.ok(capturedAuth.startsWith('Basic '));
       assert.equal(capturedBody.customer_id, 0);
+      assert.equal(capturedBody.payment_method, 'pagaleve-pix');
       assert.equal(capturedBody.set_paid, false);
       assert.equal(capturedBody.currency, 'BRL');
       assert.equal(capturedBody.line_items[0].product_id, 99);
