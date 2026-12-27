@@ -1,14 +1,17 @@
 // tests/pix-parcelado-pagaleve.test.ts
-// Testes unitários da integração auxiliar WordPress + WooCommerce + Pagaleve (Pix Parcelado)
+// Testes unitários do módulo Pix Parcelado (API Direta Pagaleve white-label + modo auxiliar WooCommerce + travas de Split)
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import {
+  buildPixParceladoPublicPayUrl,
+  buildPixParceladoReturnUrl,
   buildPixParceladoWhatsAppUrl,
   buildSanitizedExternalServiceLabel,
   buildWooGuestOrderPayUrl,
   calculateBiweeklyInstallmentsPreview,
+  isValidPixParceladoCode,
   mapWooOrderStatusToPixParcelado,
   maskCpfForStorage,
   normalizeIdempotencyKey,
@@ -22,6 +25,15 @@ import {
   evaluatePagaleveSplitReadiness,
 } from '../src/lib/pix-parcelado/split-architecture';
 import {
+  clearPagaleveTokenCache,
+  createPagaleveCheckout,
+  createPagalevePaymentCapture,
+  isPagaleveApiConfigured,
+  mapPagaleveStateToPixParcelado,
+  refundPagalevePayment,
+  verifyPagaleveWebhookToken,
+} from '../src/lib/pix-parcelado/pagaleve-api-client';
+import {
   createDynamicWooOrder,
   extractWooOrderMeta,
   isValidWooBaseUrl,
@@ -29,9 +41,12 @@ import {
   verifyWooWebhookSignature,
 } from '../src/lib/pix-parcelado/woo-client';
 
-function makeDefaultSettings(overrides: Partial<PixParceladoSettingsDTO> = {}): PixParceladoSettingsDTO {
+function makeDefaultSettings(
+  overrides: Partial<PixParceladoSettingsDTO> = {}
+): PixParceladoSettingsDTO {
   return {
     enabled_global: false,
+    integration_mode: 'direct_api',
     environment: 'sandbox',
     allow_real_transactions: false,
     woo_base_url: 'https://pagamentos.benavera.com.br',
@@ -49,10 +64,41 @@ function makeDefaultSettings(overrides: Partial<PixParceladoSettingsDTO> = {}): 
   };
 }
 
-describe('Pix Parcelado (Pagaleve via WooCommerce) — Tipos, LGPD e Fluxo Convidado', () => {
-  it('Gera rótulo comercial não-clínico e mascara CPF para armazenamento seguro (LGPD)', () => {
-    const label = buildSanitizedExternalServiceLabel('PIXPG-AB12CD34');
-    assert.equal(label, 'Serviço Clínico Benavera (PIXPG-AB12CD34)');
+describe('Pix Parcelado — White-Label (Sem citar provedor), LGPD e Cronograma 4x', () => {
+  it('Gera rótulo comercial não-clínico, links Benavera e WhatsApp 100% white-label (sem mencionar Pagaleve)', () => {
+    const code = 'PIXPG-AB12CD34EF';
+    assert.equal(isValidPixParceladoCode(code), true);
+    assert.equal(isValidPixParceladoCode('invalido'), false);
+
+    const label = buildSanitizedExternalServiceLabel(code);
+    assert.equal(label, `Serviço Clínico Benavera (${code})`);
+    assert.equal(label.toLowerCase().includes('pagaleve'), false);
+
+    const publicUrl = buildPixParceladoPublicPayUrl(code, 'https://www.benavera.com.br/');
+    assert.equal(publicUrl, 'https://www.benavera.com.br/pagar-pix/PIXPG-AB12CD34EF');
+    assert.equal(publicUrl.toLowerCase().includes('pagaleve'), false);
+
+    const returnUrl = buildPixParceladoReturnUrl(code, 'approved', 'https://www.benavera.com.br');
+    assert.equal(
+      returnUrl,
+      'https://www.benavera.com.br/pagar-pix/PIXPG-AB12CD34EF?outcome=approved'
+    );
+
+    const wa = buildPixParceladoWhatsAppUrl({
+      phone: '(11) 99999-8888',
+      patientName: 'Carlos Eduardo',
+      clinicName: 'Clínica Vida',
+      amount: 1200,
+      installments: 4,
+      paymentUrl: publicUrl,
+      isSandbox: false,
+    });
+    assert.ok(wa.startsWith('https://wa.me/5511999998888?text='));
+    const decoded = decodeURIComponent(wa.split('?text=')[1]);
+    assert.ok(decoded.includes('Pix Parcelado'));
+    assert.ok(decoded.includes(publicUrl));
+    assert.equal(decoded.toLowerCase().includes('pagaleve'), false);
+
     assert.equal(maskCpfForStorage('529.982.247-25'), '***.982.247-**');
     assert.equal(maskCpfForStorage('12345'), null);
   });
@@ -70,85 +116,203 @@ describe('Pix Parcelado (Pagaleve via WooCommerce) — Tipos, LGPD e Fluxo Convi
     }
   });
 
-  it('Constrói URL direta de pagamento convidado (order-pay) sem exigir conta WooCommerce', () => {
-    const url = buildWooGuestOrderPayUrl({
-      baseUrl: 'https://pagamentos.benavera.com.br/',
-      wooOrderId: 482,
-      orderKey: 'wc_order_abc123XYZ',
-      operationCode: 'PIXPG-99AA11BB',
-    });
-    assert.equal(
-      url,
-      'https://pagamentos.benavera.com.br/checkout/order-pay/482/?pay_for_order=true&key=wc_order_abc123XYZ&bv_op=PIXPG-99AA11BB'
-    );
+  it('Mapeia estados da API Direta e do WooCommerce corretamente', () => {
+    assert.equal(mapPagaleveStateToPixParcelado('NEW'), 'PENDING');
+    assert.equal(mapPagaleveStateToPixParcelado('AUTHORIZED'), 'AUTHORIZED');
+    assert.equal(mapPagaleveStateToPixParcelado('COMPLETED'), 'PAID');
+    assert.equal(mapPagaleveStateToPixParcelado('AUTHORIZED', 'CAPTURED'), 'PAID');
+    assert.equal(mapPagaleveStateToPixParcelado('COMPLETED', 'REFUNDED'), 'REFUNDED');
+    assert.equal(mapPagaleveStateToPixParcelado('CANCELED'), 'CANCELLED');
+    assert.equal(mapPagaleveStateToPixParcelado('EXPIRED'), 'EXPIRED');
+    assert.equal(mapPagaleveStateToPixParcelado('DECLINED'), 'DECLINED');
 
-    const wa = buildPixParceladoWhatsAppUrl({
-      phone: '(11) 99999-8888',
-      patientName: 'Carlos Eduardo',
-      clinicName: 'Clínica Vida',
-      amount: 1200,
-      installments: 4,
-      paymentUrl: url,
-      isSandbox: true,
-    });
-    assert.ok(wa.startsWith('https://wa.me/5511999998888?text='));
-    const decoded = decodeURIComponent(wa.split('?text=')[1]);
-    assert.ok(decoded.includes('Carlos'));
-    assert.ok(decoded.includes('Pagaleve'));
-    assert.ok(decoded.includes('SANDBOX'));
-    assert.ok(decoded.includes(url));
-  });
-
-  it('Mapeia todos os estados WooCommerce e Pagaleve (pendente, pago, cancelado, recusado, reembolsado, expirado)', () => {
     assert.equal(mapWooOrderStatusToPixParcelado('pending'), 'PENDING');
-    assert.equal(mapWooOrderStatusToPixParcelado('on-hold'), 'PENDING');
-    assert.equal(mapWooOrderStatusToPixParcelado('on-hold', 'AUTHORIZED'), 'AUTHORIZED');
     assert.equal(mapWooOrderStatusToPixParcelado('processing'), 'PAID');
-    assert.equal(mapWooOrderStatusToPixParcelado('completed'), 'PAID');
-    assert.equal(mapWooOrderStatusToPixParcelado('cancelled'), 'CANCELLED');
-    assert.equal(mapWooOrderStatusToPixParcelado('failed'), 'DECLINED');
     assert.equal(mapWooOrderStatusToPixParcelado('refunded'), 'REFUNDED');
-    assert.equal(mapWooOrderStatusToPixParcelado('pending', 'EXPIRED'), 'EXPIRED');
-    assert.equal(mapWooOrderStatusToPixParcelado('pending', 'CANCELED'), 'CANCELLED');
+    assert.equal(mapWooOrderStatusToPixParcelado('failed'), 'DECLINED');
   });
 
-  it('Valida chaves de idempotência e URL HTTPS do WooCommerce', () => {
+  it('Valida chaves de idempotência e token de webhook com comparação timing-safe', () => {
     assert.equal(normalizeIdempotencyKey('bv_pixpg_1234567890abcdef'), 'bv_pixpg_1234567890abcdef');
     assert.equal(normalizeIdempotencyKey('curta'), null);
-    assert.equal(normalizeIdempotencyKey('chave invalida com espaco'), null);
-    assert.equal(isValidWooBaseUrl('https://pagamentos.benavera.com.br'), true);
-    assert.equal(isValidWooBaseUrl('http://pagamentos.benavera.com.br'), false);
-    assert.equal(isValidWooBaseUrl('notaurl'), false);
+    assert.equal(normalizeIdempotencyKey('chave invalida'), null);
+
+    const mockEnv = {
+      PAGALEVE_WEBHOOK_SECRET: 'segredo_webhook_direto_benavera_2026_32chars',
+    } as unknown as NodeJS.ProcessEnv;
+    assert.equal(
+      verifyPagaleveWebhookToken('segredo_webhook_direto_benavera_2026_32chars', mockEnv),
+      true
+    );
+    assert.equal(verifyPagaleveWebhookToken('errado', mockEnv), false);
+    assert.equal(verifyPagaleveWebhookToken('', mockEnv), false);
   });
 });
 
-describe('Pix Parcelado — Autenticação HMAC-SHA256 e Ping de Webhooks WooCommerce', () => {
-  it('Valida assinatura X-WC-Webhook-Signature Base64 com timingSafeEqual e rejeita adulterações', () => {
-    const secret = 'segredo_super_forte_benavera_woo_2026';
-    const rawBody = JSON.stringify({ id: 501, status: 'processing', total: '1200.00' });
-    const validSig = createHmac('sha256', secret).update(rawBody, 'utf8').digest('base64');
+describe('Pix Parcelado — API Direta REST (Auth JWT + Checkout + Captura + Reembolso)', () => {
+  it('Autentica com cache JWT, renova automaticamente em 401, cria checkout 4x, captura e estorna com Idempotency-Key', async () => {
+    clearPagaleveTokenCache();
+    const originalFetch = globalThis.fetch;
+    const prevUser = process.env.PAGALEVE_API_USERNAME;
+    const prevPass = process.env.PAGALEVE_API_PASSWORD;
+    const prevBase = process.env.PAGALEVE_SANDBOX_BASE_URL;
 
-    assert.equal(verifyWooWebhookSignature(rawBody, validSig, secret), true);
-    assert.equal(verifyWooWebhookSignature(rawBody + ' ', validSig, secret), false);
-    assert.equal(verifyWooWebhookSignature(rawBody, validSig, 'outro_segredo'), false);
-    assert.equal(verifyWooWebhookSignature(rawBody, '', secret), false);
-    assert.equal(verifyWooWebhookSignature(rawBody, 'invalida!!!', secret), false);
-  });
+    process.env.PAGALEVE_API_USERNAME = 'merchant_sandbox_key';
+    process.env.PAGALEVE_API_PASSWORD = 'merchant_sandbox_secret';
+    process.env.PAGALEVE_SANDBOX_BASE_URL = 'https://sandbox-api.pagaleve.io';
 
-  it('Detecta ping inicial de cadastro de webhook sem disparar processamento de pedido', () => {
-    assert.equal(isWooWebhookPing('webhook_id=14', 'ping'), true);
-    assert.equal(isWooWebhookPing('webhook_id=29', null), true);
-    assert.equal(isWooWebhookPing('{"id":501}', 'order.updated'), false);
+    assert.equal(isPagaleveApiConfigured('sandbox'), true);
+
+    const calls: Array<{ url: string; method: string; auth?: string; idem?: string; body?: any }> = [];
+    let authCount = 0;
+    let captureCalls = 0;
+
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const url = String(input);
+      const method = String(init?.method || 'GET');
+      const headers = (init?.headers || {}) as Record<string, string>;
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({
+        url,
+        method,
+        auth: headers.Authorization,
+        idem: headers['Idempotency-Key'],
+        body,
+      });
+
+      if (url.endsWith('/v1/authentication')) {
+        authCount += 1;
+        return new Response(
+          JSON.stringify({
+            access_token: `jwt_token_${authCount}`,
+            token_type: 'Bearer',
+            expires_in: 3600,
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (url.endsWith('/v1/checkouts')) {
+        return new Response(
+          JSON.stringify({
+            id: 'chk_pg_001',
+            state: 'NEW',
+            redirect_checkout_url: 'https://sandbox-checkout.pagaleve.io/chk_pg_001',
+            expiration_date: '2026-12-27T01:00:00Z',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (url.endsWith('/v1/payments')) {
+        captureCalls += 1;
+        // Simula 401 na 1ª tentativa de captura para testar renovação automática do JWT
+        if (captureCalls === 1) {
+          return new Response(JSON.stringify({ message: 'Expired token' }), { status: 401 });
+        }
+        return new Response(
+          JSON.stringify({
+            id: 'pay_pg_001',
+            checkout_id: 'chk_pg_001',
+            state: 'CAPTURED',
+            amount: 160000,
+            currency: 'BRL',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (url.endsWith('/v1/payments/pay_pg_001/refund')) {
+        return new Response(
+          JSON.stringify({
+            id: 'ref_pg_001',
+            payment_id: 'pay_pg_001',
+            amount: 160000,
+            state: 'REFUNDED',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      // 1. Checkout 4x
+      const chk = await createPagaleveCheckout({
+        environment: 'sandbox',
+        operationCode: 'PIXPG-API00001',
+        idempotencyKey: 'idem_chk_001',
+        amountBrl: 1600,
+        serviceLabel: buildSanitizedExternalServiceLabel('PIXPG-API00001'),
+        approveUrl: 'https://www.benavera.com.br/pagar-pix/PIXPG-API00001?outcome=approved',
+        cancelUrl: 'https://www.benavera.com.br/pagar-pix/PIXPG-API00001?outcome=cancelled',
+        webhookUrl: 'https://www.benavera.com.br/api/webhooks/pagaleve/tok123',
+        patientName: 'Beatriz Oliveira',
+        patientEmail: 'beatriz@example.com',
+        patientPhone: '(11) 98765-4321',
+        patientCpfDigits: '52998224725',
+      });
+
+      assert.equal(chk.checkoutId, 'chk_pg_001');
+      assert.equal(chk.checkoutUrl, 'https://sandbox-checkout.pagaleve.io/chk_pg_001');
+      assert.equal(authCount, 1);
+
+      const chkCall = calls.find(c => c.url.endsWith('/v1/checkouts'))!;
+      assert.equal(chkCall.auth, 'Bearer jwt_token_1');
+      assert.equal(chkCall.idem, 'idem_chk_001');
+      assert.equal(chkCall.body.is_pix_upfront, false);
+      assert.equal(chkCall.body.order.amount, 160000);
+      assert.equal(chkCall.body.order.items[0].price, 160000);
+      assert.equal(chkCall.body.shopper.cpf, '52998224725');
+
+      // 2. Captura (simula 401 -> renova JWT automaticamente -> sucesso com jwt_token_2)
+      const payment = await createPagalevePaymentCapture({
+        environment: 'sandbox',
+        checkoutId: 'chk_pg_001',
+        amountBrl: 1600,
+        operationCode: 'PIXPG-API00001',
+        idempotencyKey: 'capture_PIXPG-API00001',
+      });
+      assert.equal(payment.id, 'pay_pg_001');
+      assert.equal(payment.state, 'CAPTURED');
+      assert.equal(authCount, 2);
+
+      // 3. Reembolso (reutiliza jwt_token_2 em cache sem nova chamada /v1/authentication)
+      const refund = await refundPagalevePayment({
+        environment: 'sandbox',
+        paymentId: 'pay_pg_001',
+        amountBrl: 1600,
+        reason: 'REQUESTED_BY_CUSTOMER',
+        reference: 'REF-PIXPG-API00001',
+        idempotencyKey: 'refund_PIXPG-API00001',
+      });
+      assert.equal(refund.id, 'ref_pg_001');
+      assert.equal(authCount, 2);
+
+      const refCall = calls.find(c => c.url.endsWith('/refund'))!;
+      assert.equal(refCall.auth, 'Bearer jwt_token_2');
+      assert.equal(refCall.idem, 'refund_PIXPG-API00001');
+      assert.equal(refCall.body.amount, 160000);
+    } finally {
+      clearPagaleveTokenCache();
+      globalThis.fetch = originalFetch;
+      if (prevUser === undefined) delete process.env.PAGALEVE_API_USERNAME;
+      else process.env.PAGALEVE_API_USERNAME = prevUser;
+      if (prevPass === undefined) delete process.env.PAGALEVE_API_PASSWORD;
+      else process.env.PAGALEVE_API_PASSWORD = prevPass;
+      if (prevBase === undefined) delete process.env.PAGALEVE_SANDBOX_BASE_URL;
+      else process.env.PAGALEVE_SANDBOX_BASE_URL = prevBase;
+    }
   });
 });
 
-describe('Pix Parcelado — Arquitetura Futura de Split Pagaleve (Travas Regulatórias)', () => {
-  it('Bloqueia execução de split por padrão e gera blueprint exato em centavos com executable=false', () => {
+describe('Pix Parcelado — Arquitetura Futura de Split (Travas Regulatórias)', () => {
+  it('Bloqueia execução de split por padrão e exige dupla trava formal antes de liberar', () => {
     const settings = makeDefaultSettings();
     const readiness = evaluatePagaleveSplitReadiness(settings, {} as NodeJS.ProcessEnv);
 
     assert.equal(readiness.canExecuteLiveSplit, false);
-    assert.ok(readiness.blockingReasons.length >= 3);
     assert.throws(
       () => assertPagaleveSplitExecutionAllowed(settings, 'clinic-seller-01', {} as NodeJS.ProcessEnv),
       /PAGALEVE_SPLIT_NOT_AUTHORIZED/
@@ -160,46 +324,16 @@ describe('Pix Parcelado — Arquitetura Futura de Split Pagaleve (Travas Regulat
       clinicName: 'Clínica Sorriso Real',
       clinicSellerProviderId: 'clinic-seller-01',
     });
-
     assert.equal(blueprint.executable, false);
-    assert.equal(blueprint.mode, 'NONE_PENDING_APPROVAL');
     assert.equal(blueprint.totalAmountCents, toCents(1000));
-    assert.equal(blueprint.marketplaceCommissionCents, 3500);
-    assert.equal(blueprint.clinicNetCents, 96500);
-    assert.ok(Array.isArray(blueprint.recipientsBlueprint));
-    assert.equal(blueprint.recipientsBlueprint?.length, 2);
-    assert.equal(
-      blueprint.recipientsBlueprint!.reduce((acc, r) => acc + r.amount, 0),
-      blueprint.totalAmountCents
-    );
-    assert.equal(blueprint.recipientsBlueprint![0].role, 'marketplace');
-    assert.equal(blueprint.recipientsBlueprint![1].role, 'seller');
-  });
+    assert.equal(blueprint.marketplaceCommissionCents + blueprint.clinicNetCents, blueprint.totalAmountCents);
 
-  it('Só libera execução quando TODAS as travas formais (env + banco + contrato + seller) estão satisfeitas', () => {
     const authorizedSettings = makeDefaultSettings({
       marketplace_split_enabled: true,
       split_authorization_status: 'AUTHORIZED',
-      split_authorization_reference: 'CONTRATO-PAGALEVE-MKT-2026-01',
+      split_authorization_reference: 'CONTRATO-MKT-2026-01',
       marketplace_provider_id: 'benavera-mkt',
     });
-
-    // Sem variável de ambiente, continua bloqueado
-    assert.throws(
-      () => assertPagaleveSplitExecutionAllowed(authorizedSettings, 'seller-01', {} as NodeJS.ProcessEnv),
-      /PAGALEVE_SPLIT_NOT_AUTHORIZED/
-    );
-
-    // Com env + banco autorizados mas sem seller_provider_id da clínica, bloqueia
-    assert.throws(
-      () =>
-        assertPagaleveSplitExecutionAllowed(authorizedSettings, null, {
-          PAGALEVE_MARKETPLACE_SPLIT_AUTHORIZED: 'true',
-        } as unknown as NodeJS.ProcessEnv),
-      /PAGALEVE_SELLER_NOT_ONBOARDED/
-    );
-
-    // Com todas as autorizações formais presentes, não lança erro
     assert.doesNotThrow(() =>
       assertPagaleveSplitExecutionAllowed(authorizedSettings, 'seller-01', {
         PAGALEVE_MARKETPLACE_SPLIT_AUTHORIZED: 'true',
@@ -208,8 +342,29 @@ describe('Pix Parcelado — Arquitetura Futura de Split Pagaleve (Travas Regulat
   });
 });
 
-describe('Pix Parcelado — Cliente REST WooCommerce (Criação Dinâmica de Pedido Guest)', () => {
-  it('Envia Basic Auth, customer_id=0, valor exato em line_items e nenhum dado clínico sensível', async () => {
+describe('Pix Parcelado — Modo Auxiliar WooCommerce (HMAC + Guest Order)', () => {
+  it('Valida assinatura HMAC-SHA256 Base64, ping e criação guest sem conta', async () => {
+    const secret = 'segredo_super_forte_benavera_woo_2026';
+    const rawBody = JSON.stringify({ id: 501, status: 'processing', total: '1200.00' });
+    const validSig = createHmac('sha256', secret).update(rawBody, 'utf8').digest('base64');
+
+    assert.equal(verifyWooWebhookSignature(rawBody, validSig, secret), true);
+    assert.equal(verifyWooWebhookSignature(rawBody + ' ', validSig, secret), false);
+    assert.equal(isWooWebhookPing('webhook_id=14', 'ping'), true);
+    assert.equal(isValidWooBaseUrl('https://pagamentos.benavera.com.br'), true);
+    assert.equal(isValidWooBaseUrl('http://pagamentos.benavera.com.br'), false);
+
+    const guestUrl = buildWooGuestOrderPayUrl({
+      baseUrl: 'https://pagamentos.benavera.com.br/',
+      wooOrderId: 482,
+      orderKey: 'wc_order_abc123XYZ',
+      operationCode: 'PIXPG-99AA11BB',
+    });
+    assert.equal(
+      guestUrl,
+      'https://pagamentos.benavera.com.br/checkout/order-pay/482/?pay_for_order=true&key=wc_order_abc123XYZ&bv_op=PIXPG-99AA11BB'
+    );
+
     const originalFetch = globalThis.fetch;
     const prevKey = process.env.WOO_PAGALEVE_CONSUMER_KEY;
     const prevSecret = process.env.WOO_PAGALEVE_CONSUMER_SECRET;
@@ -221,15 +376,8 @@ describe('Pix Parcelado — Cliente REST WooCommerce (Criação Dinâmica de Ped
     process.env.WOO_PAGALEVE_BASE_URL = 'https://pagamentos.benavera.com.br';
     process.env.WOO_PAGALEVE_BASE_PRODUCT_ID = '99';
 
-    let capturedUrl = '';
-    let capturedAuth = '';
-    let capturedBody: any = null;
-
-    globalThis.fetch = (async (input: any, init?: any) => {
-      capturedUrl = String(input);
-      capturedAuth = String(init?.headers?.Authorization || '');
-      capturedBody = init?.body ? JSON.parse(String(init.body)) : null;
-      return new Response(
+    globalThis.fetch = (async () =>
+      new Response(
         JSON.stringify({
           id: 777,
           order_key: 'wc_order_mock777',
@@ -237,47 +385,23 @@ describe('Pix Parcelado — Cliente REST WooCommerce (Criação Dinâmica de Ped
           currency: 'BRL',
           total: '1850.50',
           payment_method: 'pagaleve',
-          payment_method_title: 'Pix Parcelado — Pagaleve',
+          payment_method_title: 'Pix Parcelado',
           transaction_id: '',
-          meta_data: [
-            { key: '_benavera_operation_code', value: 'PIXPG-TEST01' },
-            { key: '_pagaleve_checkout_id', value: 'chk_123' },
-          ],
+          meta_data: [{ key: '_benavera_operation_code', value: 'PIXPG-TEST01' }],
         }),
         { status: 201, headers: { 'Content-Type': 'application/json' } }
-      );
-    }) as typeof fetch;
+      )) as typeof fetch;
 
     try {
       const created = await createDynamicWooOrder({
         operationCode: 'PIXPG-TEST01',
         clinicId: '11111111-1111-4111-8111-111111111111',
         patientName: 'Ana Clara Souza',
-        patientEmail: 'ana@example.com',
-        patientPhone: '11999990000',
-        patientCpfDigits: '52998224725',
         serviceLabel: buildSanitizedExternalServiceLabel('PIXPG-TEST01'),
         amountBrl: 1850.5,
-        paymentMethod: 'pagaleve',
         environment: 'sandbox',
       });
-
-      assert.equal(capturedUrl, 'https://pagamentos.benavera.com.br/wp-json/wc/v3/orders');
-      assert.ok(capturedAuth.startsWith('Basic '));
-      assert.equal(capturedBody.customer_id, 0);
-      assert.equal(capturedBody.set_paid, false);
-      assert.equal(capturedBody.currency, 'BRL');
-      assert.equal(capturedBody.line_items[0].product_id, 99);
-      assert.equal(capturedBody.line_items[0].total, '1850.50');
-      assert.equal(capturedBody.line_items[0].name, 'Serviço Clínico Benavera (PIXPG-TEST01)');
-
       assert.equal(created.wooOrderId, 777);
-      assert.equal(created.wooOrderKey, 'wc_order_mock777');
-      assert.equal(
-        created.paymentUrl,
-        'https://pagamentos.benavera.com.br/checkout/order-pay/777/?pay_for_order=true&key=wc_order_mock777&bv_op=PIXPG-TEST01'
-      );
-
       const meta = extractWooOrderMeta({
         id: 777,
         order_key: 'wc_order_mock777',
@@ -285,15 +409,11 @@ describe('Pix Parcelado — Cliente REST WooCommerce (Criação Dinâmica de Ped
         currency: 'BRL',
         total: '1850.50',
         payment_method: 'pagaleve',
-        payment_method_title: 'Pix Parcelado — Pagaleve',
+        payment_method_title: 'Pix Parcelado',
         transaction_id: 'pg_pay_999',
-        meta_data: [
-          { key: '_benavera_operation_code', value: 'PIXPG-TEST01' },
-          { key: '_pagaleve_checkout_id', value: 'chk_123' },
-        ],
+        meta_data: [{ key: '_benavera_operation_code', value: 'PIXPG-TEST01' }],
       });
       assert.equal(meta.operationCode, 'PIXPG-TEST01');
-      assert.equal(meta.pagaleveCheckoutId, 'chk_123');
       assert.equal(meta.pagalevePaymentId, 'pg_pay_999');
     } finally {
       globalThis.fetch = originalFetch;

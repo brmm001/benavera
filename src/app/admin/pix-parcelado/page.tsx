@@ -1,6 +1,6 @@
 'use client';
 // src/app/admin/pix-parcelado/page.tsx
-// Backoffice Benavera: controle da infraestrutura auxiliar WooCommerce + Pagaleve, liberação por clínica e readiness de Split
+// Backoffice Benavera: controle interno da API Direta Pagaleve (padrão) ou WooCommerce auxiliar, liberação por clínica e Split
 
 import React, { useCallback, useEffect, useState } from 'react';
 import {
@@ -38,8 +38,10 @@ export default function AdminPixParceladoPage() {
   const [clinics, setClinics] = useState<any[]>([]);
   const [orders, setOrders] = useState<PixParceladoOrderDTO[]>([]);
   const [stats, setStats] = useState<any>(null);
-  const [health, setHealth] = useState<WooHealthStatusDTO | null>(null);
-  const [testingHealth, setTestingHealth] = useState(false);
+  const [directHealth, setDirectHealth] = useState<any>(null);
+  const [wooHealth, setWooHealth] = useState<WooHealthStatusDTO | null>(null);
+  const [testingDirect, setTestingDirect] = useState(false);
+  const [testingWoo, setTestingWoo] = useState(false);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
@@ -71,8 +73,31 @@ export default function AdminPixParceladoPage() {
     loadAll();
   }, [loadAll]);
 
-  async function handleTestConnection() {
-    setTestingHealth(true);
+  async function handleTestDirectApi() {
+    setTestingDirect(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/admin/pix-parcelado/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'test_direct_api',
+          environment: settings?.environment || 'sandbox',
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (res.ok && d.directHealth) {
+        setDirectHealth(d.directHealth);
+      } else {
+        setFeedback({ kind: 'err', text: d.error || 'Falha ao testar autenticação da API.' });
+      }
+    } finally {
+      setTestingDirect(false);
+    }
+  }
+
+  async function handleTestWooConnection() {
+    setTestingWoo(true);
     setFeedback(null);
     try {
       const res = await fetch('/api/admin/pix-parcelado/settings', {
@@ -85,12 +110,12 @@ export default function AdminPixParceladoPage() {
       });
       const d = await res.json().catch(() => ({}));
       if (res.ok && d.health) {
-        setHealth(d.health);
+        setWooHealth(d.health);
       } else {
-        setFeedback({ kind: 'err', text: d.error || 'Falha ao testar conexão.' });
+        setFeedback({ kind: 'err', text: d.error || 'Falha ao testar conexão WooCommerce.' });
       }
     } finally {
-      setTestingHealth(false);
+      setTestingWoo(false);
     }
   }
 
@@ -111,7 +136,7 @@ export default function AdminPixParceladoPage() {
       } else {
         setSettings(d.settings);
         setSplitReadiness(d.splitReadiness || null);
-        setFeedback({ kind: 'ok', text: 'Configurações de Pix Parcelado (Pagaleve) atualizadas!' });
+        setFeedback({ kind: 'ok', text: 'Configurações de Pix Parcelado atualizadas!' });
       }
     } finally {
       setSaving(false);
@@ -138,7 +163,7 @@ export default function AdminPixParceladoPage() {
         setFeedback({
           kind: 'ok',
           text: nextEnabled
-            ? 'Clínica habilitada para Pix Parcelado (respeitando ambiente global).'
+            ? 'Clínica habilitada para Pix Parcelado (white-label).'
             : 'Clínica desabilitada para Pix Parcelado.',
         });
         await loadAll();
@@ -148,20 +173,29 @@ export default function AdminPixParceladoPage() {
     }
   }
 
-  async function handleSyncOrder(orderId: string) {
+  async function handleOrderAction(orderId: string, action: 'sync' | 'refund') {
+    if (action === 'refund' && !window.confirm('Confirma estorno total desta operação via API?')) {
+      return;
+    }
     setBusyId(orderId);
     setFeedback(null);
     try {
       const res = await fetch(`/api/pix-parcelado/${encodeURIComponent(orderId)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'sync' }),
+        body: JSON.stringify({ action }),
       });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setFeedback({ kind: 'err', text: d.error || 'Erro ao sincronizar pedido.' });
+        setFeedback({ kind: 'err', text: d.error || 'Erro ao processar ação.' });
       } else {
-        setFeedback({ kind: 'ok', text: `Pedido sincronizado no servidor (${d.order?.status}).` });
+        setFeedback({
+          kind: 'ok',
+          text:
+            action === 'refund'
+              ? 'Estorno processado com sucesso na API.'
+              : `Pedido sincronizado no servidor (${d.order?.status}).`,
+        });
         await loadAll();
       }
     } finally {
@@ -169,47 +203,30 @@ export default function AdminPixParceladoPage() {
     }
   }
 
-  const baseWooUrl = settings?.woo_base_url || 'https://pagamentos.benavera.com.br';
+  const isDirectMode = (settings?.integration_mode || 'direct_api') === 'direct_api';
 
   return (
     <div style={{ padding: '28px 32px 60px', maxWidth: '1220px', margin: '0 auto' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '20px' }}>
         <div>
           <h1 style={{ margin: 0, fontSize: '24px', fontWeight: 800, color: '#0f172a' }}>
-            Pix Parcelado — Pagaleve (WooCommerce Auxiliar)
+            Pix Parcelado — Gestão Interna (API Direta Pagaleve)
           </h1>
           <p style={{ margin: '4px 0 0', fontSize: '13.5px', color: '#64748b' }}>
-            Gestão da ponte WooCommerce ({baseWooUrl}), homologação Sandbox, liberação por clínica e preparação para Split oficial Pagaleve.
+            Para clínicas e pacientes a modalidade aparece sempre como <strong>Pix Parcelado</strong> (100% white-label, sem citar provedor).
           </p>
         </div>
 
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-          <a
-            href={`${baseWooUrl}/wp-admin`}
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{
-              padding: '9px 14px',
-              borderRadius: '10px',
-              border: '1px solid #cbd5e1',
-              background: '#fff',
-              color: '#0f172a',
-              fontSize: '12.5px',
-              fontWeight: 700,
-              textDecoration: 'none',
-            }}
-          >
-            Abrir WordPress Admin ↗
-          </a>
           <button
             type="button"
-            disabled={testingHealth}
-            onClick={handleTestConnection}
+            disabled={testingDirect}
+            onClick={handleTestDirectApi}
             style={{
               padding: '9px 14px',
               borderRadius: '10px',
               border: 'none',
-              background: '#4040ca',
+              background: '#059669',
               color: '#fff',
               fontSize: '12.5px',
               fontWeight: 700,
@@ -217,8 +234,28 @@ export default function AdminPixParceladoPage() {
               fontFamily: 'inherit',
             }}
           >
-            {testingHealth ? 'Testando…' : 'Testar conexão WooCommerce + Pagaleve'}
+            {testingDirect ? 'Autenticando…' : 'Testar autenticação API Direta'}
           </button>
+          {!isDirectMode && (
+            <button
+              type="button"
+              disabled={testingWoo}
+              onClick={handleTestWooConnection}
+              style={{
+                padding: '9px 14px',
+                borderRadius: '10px',
+                border: '1px solid #cbd5e1',
+                background: '#fff',
+                color: '#0f172a',
+                fontSize: '12.5px',
+                fontWeight: 700,
+                cursor: 'pointer',
+                fontFamily: 'inherit',
+              }}
+            >
+              {testingWoo ? 'Testando…' : 'Testar WooCommerce Auxiliar'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -239,39 +276,61 @@ export default function AdminPixParceladoPage() {
         </div>
       )}
 
-      {/* Resultado do diagnóstico de conexão */}
-      {health && (
+      {/* Diagnóstico API Direta */}
+      {directHealth && (
         <div
           style={{
             marginBottom: '20px',
             padding: '16px 18px',
             borderRadius: '14px',
-            background: health.apiAuthenticated && health.pagalevePluginActive ? '#ecfdf5' : '#fffbeb',
-            border: `1px solid ${health.apiAuthenticated && health.pagalevePluginActive ? '#86efac' : '#fcd34d'}`,
+            background: directHealth.ok ? '#ecfdf5' : '#fffbeb',
+            border: `1px solid ${directHealth.ok ? '#86efac' : '#fcd34d'}`,
             fontSize: '13px',
           }}
         >
           <div style={{ fontWeight: 800, color: '#0f172a', marginBottom: '8px' }}>
-            Diagnóstico da infraestrutura auxiliar ({fmtDateTime(health.checkedAt)})
+            Diagnóstico API Direta ({fmtDateTime(directHealth.checkedAt)})
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px' }}>
-            <div>Servidor alcançável: <strong>{health.reachable ? 'Sim' : 'Não'}</strong></div>
-            <div>API REST autenticada: <strong>{health.apiAuthenticated ? 'Sim' : 'Não'}</strong></div>
-            <div>WordPress: <strong>{health.wordpressVersion || '—'}</strong></div>
-            <div>WooCommerce: <strong>{health.woocommerceActive ? health.woocommerceVersion || 'Ativo' : 'Inativo'}</strong></div>
-            <div>Plugin Pagaleve: <strong>{health.pagalevePluginActive ? health.pagalevePluginVersion || 'Ativo' : 'Pendente'}</strong></div>
-            <div>Guest Checkout: <strong>{health.guestCheckoutEnabled ? 'Ativo' : 'Verificar'}</strong></div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '8px' }}>
+            <div>Autenticação JWT: <strong>{directHealth.authenticated ? '✓ Sucesso' : 'Falhou'}</strong></div>
+            <div>Ambiente: <strong>{directHealth.environment}</strong></div>
+            <div>Endpoint: <code>{directHealth.baseUrl}</code></div>
+            <div>Validade token: <strong>{directHealth.tokenExpiresIn ? `${directHealth.tokenExpiresIn}s` : '—'}</strong></div>
           </div>
-          {health.error && (
-            <div style={{ marginTop: '8px', color: '#991b1b', fontWeight: 600 }}>Detalhe: {health.error}</div>
+          {directHealth.error && (
+            <div style={{ marginTop: '8px', color: '#991b1b', fontWeight: 600 }}>Detalhe: {directHealth.error}</div>
           )}
+        </div>
+      )}
+
+      {/* Diagnóstico WooCommerce opcional */}
+      {wooHealth && (
+        <div
+          style={{
+            marginBottom: '20px',
+            padding: '16px 18px',
+            borderRadius: '14px',
+            background: wooHealth.apiAuthenticated ? '#ecfdf5' : '#fffbeb',
+            border: `1px solid ${wooHealth.apiAuthenticated ? '#86efac' : '#fcd34d'}`,
+            fontSize: '13px',
+          }}
+        >
+          <div style={{ fontWeight: 800, color: '#0f172a', marginBottom: '6px' }}>
+            Diagnóstico WooCommerce ({fmtDateTime(wooHealth.checkedAt)})
+          </div>
+          <div>
+            Alcançável: <strong>{wooHealth.reachable ? 'Sim' : 'Não'}</strong> · REST API:{' '}
+            <strong>{wooHealth.apiAuthenticated ? 'OK' : 'Pendente'}</strong> · Plugin:{' '}
+            <strong>{wooHealth.pagalevePluginActive ? 'Ativo' : 'Inativo'}</strong>
+          </div>
+          {wooHealth.error && <div style={{ marginTop: '6px', color: '#991b1b' }}>{wooHealth.error}</div>}
         </div>
       )}
 
       {/* Tabs */}
       <div style={{ display: 'flex', gap: '8px', marginBottom: '20px', borderBottom: '1px solid #e2e8f0', paddingBottom: '10px' }}>
         {[
-          { id: 'infra', label: 'Configuração & Segurança' },
+          { id: 'infra', label: 'Configuração & API' },
           { id: 'clinics', label: `Clínicas & Split (${clinics.length})` },
           { id: 'orders', label: `Operações (${orders.length})` },
         ].map(t => (
@@ -305,7 +364,7 @@ export default function AdminPixParceladoPage() {
             style={{ background: '#fff', borderRadius: '14px', border: '1px solid #e2e8f0', padding: '22px', display: 'grid', gap: '14px' }}
           >
             <h2 style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: '#0f172a' }}>
-              Controle Global & Travas de Produção
+              Controle Global & Travas de Segurança
             </h2>
 
             <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '13.5px', fontWeight: 700 }}>
@@ -314,12 +373,31 @@ export default function AdminPixParceladoPage() {
                 checked={settings.enabled_global}
                 onChange={e => setSettings({ ...settings, enabled_global: e.target.checked })}
               />
-              Habilitar módulo Pix Parcelado (apenas para clínicas autorizadas)
+              Habilitar Pix Parcelado (clínicas autorizadas + checkout unificado /pagar)
             </label>
 
             <div>
               <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
-                Ambiente Pagaleve / WooCommerce
+                Modo de integração
+              </label>
+              <select
+                value={settings.integration_mode}
+                onChange={e =>
+                  setSettings({
+                    ...settings,
+                    integration_mode: e.target.value === 'woocommerce' ? 'woocommerce' : 'direct_api',
+                  })
+                }
+                style={{ width: '100%', padding: '9px 12px', borderRadius: '9px', border: '1px solid #cbd5e1', fontSize: '13.5px', fontFamily: 'inherit' }}
+              >
+                <option value="direct_api">API REST Direta Pagaleve (Recomendado — sem WordPress)</option>
+                <option value="woocommerce">WooCommerce Auxiliar (Legado / Opcional)</option>
+              </select>
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                Ambiente
               </label>
               <select
                 value={settings.environment}
@@ -331,7 +409,7 @@ export default function AdminPixParceladoPage() {
                 }
                 style={{ width: '100%', padding: '9px 12px', borderRadius: '9px', border: '1px solid #cbd5e1', fontSize: '13.5px', fontFamily: 'inherit' }}
               >
-                <option value="sandbox">Sandbox (Testes — recomendado até homologação)</option>
+                <option value="sandbox">Sandbox (Testes — sandbox-api.pagaleve.io)</option>
                 <option value="production" disabled={!envStatus?.productionEnvUnlocked}>
                   Produção {!envStatus?.productionEnvUnlocked ? '(Bloqueado por trava de env)' : ''}
                 </option>
@@ -347,20 +425,22 @@ export default function AdminPixParceladoPage() {
                   setSettings({ ...settings, allow_real_transactions: e.target.checked })
                 }
               />
-              Autorizar transações financeiras reais (exige PIX_PARCELADO_ALLOW_PRODUCTION=true)
+              Autorizar transações reais (exige PIX_PARCELADO_ALLOW_PRODUCTION=true)
             </label>
 
-            <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
-                URL base do WooCommerce auxiliar
-              </label>
-              <input
-                type="url"
-                value={settings.woo_base_url}
-                onChange={e => setSettings({ ...settings, woo_base_url: e.target.value })}
-                style={{ width: '100%', padding: '9px 12px', borderRadius: '9px', border: '1px solid #cbd5e1', fontSize: '13.5px', boxSizing: 'border-box', fontFamily: 'inherit' }}
-              />
-            </div>
+            {!isDirectMode && (
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                  URL base do WooCommerce auxiliar
+                </label>
+                <input
+                  type="url"
+                  value={settings.woo_base_url}
+                  onChange={e => setSettings({ ...settings, woo_base_url: e.target.value })}
+                  style={{ width: '100%', padding: '9px 12px', borderRadius: '9px', border: '1px solid #cbd5e1', fontSize: '13.5px', boxSizing: 'border-box', fontFamily: 'inherit' }}
+                />
+              </div>
+            )}
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
               <div>
@@ -427,27 +507,30 @@ export default function AdminPixParceladoPage() {
           <div style={{ display: 'grid', gap: '16px', alignContent: 'start' }}>
             <div style={{ background: '#fff', borderRadius: '14px', border: '1px solid #e2e8f0', padding: '20px' }}>
               <h3 style={{ margin: '0 0 10px', fontSize: '15px', fontWeight: 800, color: '#0f172a' }}>
-                Status de Credenciais no Servidor (Env)
+                Credenciais da API Direta (Variáveis de Ambiente)
               </h3>
               <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '13px', color: '#334155', lineHeight: 1.8 }}>
                 <li>
-                  Chaves REST WooCommerce (`WOO_PAGALEVE_CONSUMER_KEY/SECRET`):{' '}
-                  <strong style={{ color: envStatus?.wooRestKeysConfigured ? '#047857' : '#b45309' }}>
-                    {envStatus?.wooRestKeysConfigured ? 'Configuradas' : 'Pendente'}
+                  Endpoint ativo: <code>{envStatus?.directApiBaseUrl || 'https://sandbox-api.pagaleve.io'}</code>
+                </li>
+                <li>
+                  <code>PAGALEVE_API_USERNAME</code> / <code>PAGALEVE_API_PASSWORD</code>:{' '}
+                  <strong style={{ color: envStatus?.directApiCredentialsConfigured ? '#047857' : '#b45309' }}>
+                    {envStatus?.directApiCredentialsConfigured ? 'Configuradas' : 'Pendente'}
                   </strong>
                 </li>
                 <li>
-                  Segredo Webhook (`WOO_PAGALEVE_WEBHOOK_SECRET`):{' '}
-                  <strong style={{ color: envStatus?.wooWebhookSecretConfigured ? '#047857' : '#b45309' }}>
-                    {envStatus?.wooWebhookSecretConfigured ? 'Configurado' : 'Pendente'}
+                  <code>PAGALEVE_WEBHOOK_SECRET</code>:{' '}
+                  <strong style={{ color: envStatus?.directApiWebhookSecretConfigured ? '#047857' : '#b45309' }}>
+                    {envStatus?.directApiWebhookSecretConfigured ? 'Configurado' : 'Recomendado (opcional)'}
                   </strong>
                 </li>
                 <li>
-                  Trava de produção (`PIX_PARCELADO_ALLOW_PRODUCTION`):{' '}
+                  Webhook automático: <code>/api/webhooks/pagaleve/[token]</code>
+                </li>
+                <li>
+                  Trava de produção (<code>PIX_PARCELADO_ALLOW_PRODUCTION</code>):{' '}
                   <strong>{envStatus?.productionEnvUnlocked ? 'Destravada' : 'Bloqueada (Seguro)'}</strong>
-                </li>
-                <li>
-                  Webhook Benavera: <code>/api/webhooks/pagaleve-woo</code>
                 </li>
               </ul>
             </div>
@@ -457,8 +540,8 @@ export default function AdminPixParceladoPage() {
                 Split Oficial Pagaleve (Marketplace — Preparação)
               </h3>
               <p style={{ margin: '0 0 10px', fontSize: '12.5px', color: '#78350f', lineHeight: 1.55 }}>
-                A arquitetura suporta o contrato oficial <code>recipients[]</code> da Pagaleve, mas{' '}
-                <strong>não executa nem simula split ou repasses de terceiros</strong> até aprovação formal da conta Marketplace.
+                O cliente REST já aceita o array oficial <code>recipients[]</code> em <code>POST /v1/payments</code>,
+                mas <strong>não executa nem simula split</strong> até aprovação formal da conta Marketplace.
               </p>
               <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#92400e', marginBottom: '6px' }}>
                 Status atual: {splitReadiness?.authorizationStatus || 'PENDING_PAGALEVE_APPROVAL'}
@@ -476,7 +559,7 @@ export default function AdminPixParceladoPage() {
       ) : tab === 'clinics' ? (
         <div style={{ background: '#fff', borderRadius: '14px', border: '1px solid #e2e8f0', overflow: 'hidden' }}>
           <div style={{ padding: '14px 18px', borderBottom: '1px solid #f1f5f9', fontSize: '13px', color: '#475569' }}>
-            Controle quais clínicas podem acessar o fluxo Pix Parcelado (respeitando o ambiente global <strong>{settings.environment}</strong>).
+            Controle quais clínicas podem ofertar <strong>Pix Parcelado</strong> (no painel `/pix-parcelado` e no checkout `/pagar/[code]`).
           </div>
           <div style={{ display: 'grid' }}>
             {clinics.map(c => (
@@ -495,7 +578,7 @@ export default function AdminPixParceladoPage() {
                 <div>
                   <div style={{ fontWeight: 700, fontSize: '14px', color: '#0f172a' }}>{c.nome_fantasia}</div>
                   <div style={{ fontSize: '12px', color: '#64748b' }}>
-                    {c.cidade || '—'}{c.estado ? `/${c.estado}` : ''} · Seller Pagaleve: {c.pagaleve_seller_provider_id || 'Não vinculado'} ({c.pagaleve_seller_status})
+                    {c.cidade || '—'}{c.estado ? `/${c.estado}` : ''} · Seller ID: {c.pagaleve_seller_provider_id || 'Não vinculado'} ({c.pagaleve_seller_status})
                   </div>
                 </div>
                 <button
@@ -561,15 +644,15 @@ export default function AdminPixParceladoPage() {
                       </span>
                     </div>
                     <div style={{ fontSize: '12px', color: '#64748b', marginTop: '3px' }}>
-                      {fmtDateTime(o.created_at)} · Woo #{o.woo_order_id || '—'} · Split: {o.split_mode}
+                      {fmtDateTime(o.created_at)} · Modo: {o.integration_mode} · Checkout: {o.pagaleve_checkout_id || '—'} · Payment: {o.pagaleve_payment_id || '—'}
                     </div>
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                     <strong>{fmtBrl(o.amount)}</strong>
                     <button
                       type="button"
                       disabled={busyId === o.id}
-                      onClick={() => handleSyncOrder(o.id)}
+                      onClick={() => handleOrderAction(o.id, 'sync')}
                       style={{
                         padding: '6px 11px',
                         borderRadius: '8px',
@@ -584,6 +667,26 @@ export default function AdminPixParceladoPage() {
                     >
                       {busyId === o.id ? '…' : '↻ Sincronizar'}
                     </button>
+                    {o.status === 'PAID' && o.integration_mode === 'direct_api' && (
+                      <button
+                        type="button"
+                        disabled={busyId === o.id}
+                        onClick={() => handleOrderAction(o.id, 'refund')}
+                        style={{
+                          padding: '6px 10px',
+                          borderRadius: '8px',
+                          border: '1px solid #fdba74',
+                          background: '#fff7ed',
+                          color: '#9a3412',
+                          fontSize: '12px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          fontFamily: 'inherit',
+                        }}
+                      >
+                        Estornar
+                      </button>
+                    )}
                   </div>
                 </div>
               );

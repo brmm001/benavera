@@ -1,19 +1,17 @@
 // src/app/api/pix-parcelado/route.ts
-// API autenticada (clínicas e admin) para listar e gerar cobranças dinâmicas de Pix Parcelado via Pagaleve (WooCommerce)
+// API autenticada (clínicas e admin) para listar e gerar cobranças dinâmicas de Pix Parcelado (white-label)
 
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession, isBenaveraStaff } from '@/lib/auth';
 import {
+  PagaleveApiError,
   createPixParceladoOrder,
   getClinicPixParceladoEligibility,
   getPixParceladoSettings,
+  isProviderReadyForMode,
   listPixParceladoOrders,
 } from '@/lib/pix-parcelado/service';
-import {
-  WooCommerceApiError,
-  isWooPagaleveConfigured,
-  isWooWebhookSecretConfigured,
-} from '@/lib/pix-parcelado/woo-client';
+import { WooCommerceApiError } from '@/lib/pix-parcelado/woo-client';
 import { evaluatePagaleveSplitReadiness } from '@/lib/pix-parcelado/split-architecture';
 
 export async function GET() {
@@ -34,14 +32,16 @@ export async function GET() {
       getPixParceladoSettings(),
     ]);
 
+    const ready = isProviderReadyForMode(settings);
     const eligibility = !staff && session.clinicId
       ? await getClinicPixParceladoEligibility(session.clinicId)
       : {
-          available: settings.enabled_global && isWooPagaleveConfigured(settings.woo_base_url),
+          available: settings.enabled_global && ready.apiReady,
           clinicEnabled: true,
           globalEnabled: settings.enabled_global,
-          wooConfigured: isWooPagaleveConfigured(settings.woo_base_url),
-          webhookConfigured: isWooWebhookSecretConfigured(),
+          providerConfigured: ready.apiReady,
+          webhookConfigured: ready.webhookReady,
+          integrationMode: settings.integration_mode,
           environment: settings.environment,
           allowRealTransactions:
             settings.allow_real_transactions &&
@@ -51,25 +51,41 @@ export async function GET() {
             : 'Modalidade desabilitada globalmente para operações reais.',
         };
 
+    // Clínicas recebem payload estritamente white-label (sem IDs internos de provedor)
+    const sanitizedOrders = staff
+      ? listing.orders
+      : listing.orders.map(o => ({
+          ...o,
+          woo_order_id: null,
+          woo_order_status: null,
+          pagaleve_checkout_id: null,
+          pagaleve_payment_id: null,
+        }));
+
     return NextResponse.json(
       {
-        orders: listing.orders,
+        orders: sanitizedOrders,
         stats: listing.stats,
         config: {
           available: eligibility.available,
           globalEnabled: eligibility.globalEnabled,
           clinicEnabled: eligibility.clinicEnabled,
-          wooConfigured: eligibility.wooConfigured,
-          webhookConfigured: eligibility.webhookConfigured,
+          providerConfigured: eligibility.providerConfigured,
           environment: eligibility.environment,
           allowRealTransactions: eligibility.allowRealTransactions,
           reason: eligibility.reason,
           minAmount: settings.min_amount,
           maxAmount: settings.max_amount,
           maxInstallments: settings.max_installments,
-          wooBaseUrl: settings.woo_base_url,
-          splitStatus: settings.split_authorization_status,
-          splitReady: evaluatePagaleveSplitReadiness(settings).canExecuteLiveSplit,
+          ...(staff
+            ? {
+                integrationMode: settings.integration_mode,
+                webhookConfigured: eligibility.webhookConfigured,
+                wooBaseUrl: settings.woo_base_url,
+                splitStatus: settings.split_authorization_status,
+                splitReady: evaluatePagaleveSplitReadiness(settings).canExecuteLiveSplit,
+              }
+            : {}),
         },
       },
       { headers: { 'Cache-Control': 'no-store' } }
@@ -100,7 +116,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // Isolamento multi-tenant estrito: clínica nunca pode emitir em nome de outra clínica
+  // Isolamento multi-tenant estrito
   if (!staff && body.clinicId && String(body.clinicId) !== session.clinicId) {
     return NextResponse.json({ error: 'Acesso negado.' }, { status: 403 });
   }
@@ -125,17 +141,33 @@ export async function POST(request: NextRequest) {
       installmentsPlan: body.installmentsPlan ? Number(body.installmentsPlan) : undefined,
     });
 
+    const safeOrder = staff
+      ? result.order
+      : {
+          ...result.order,
+          woo_order_id: null,
+          woo_order_status: null,
+          pagaleve_checkout_id: null,
+          pagaleve_payment_id: null,
+        };
+
     return NextResponse.json(
       {
-        order: result.order,
+        order: safeOrder,
         idempotentReplay: result.idempotentReplay,
       },
       { status: result.idempotentReplay ? 200 : 201 }
     );
   } catch (err) {
-    if (err instanceof WooCommerceApiError) {
+    if (err instanceof PagaleveApiError) {
       return NextResponse.json(
         { error: err.message, code: err.code },
+        { status: err.status >= 400 && err.status < 600 ? err.status : 502 }
+      );
+    }
+    if (err instanceof WooCommerceApiError) {
+      return NextResponse.json(
+        { error: 'Não foi possível gerar o link de Pix Parcelado no momento.', code: err.code },
         { status: err.status >= 400 && err.status < 600 ? err.status : 502 }
       );
     }

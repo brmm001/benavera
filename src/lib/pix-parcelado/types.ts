@@ -1,5 +1,5 @@
 // src/lib/pix-parcelado/types.ts
-// Tipos puros e helpers client-safe para o módulo Pix Parcelado via Pagaleve (intermediado por WooCommerce).
+// Tipos puros e helpers client-safe para o módulo Pix Parcelado (white-label na Benavera).
 
 export type PixParceladoStatus =
   | 'PENDING'
@@ -12,6 +12,8 @@ export type PixParceladoStatus =
 
 export type PixParceladoEnvironment = 'sandbox' | 'production';
 
+export type PixParceladoIntegrationMode = 'direct_api' | 'woocommerce';
+
 export type SplitAuthorizationStatus =
   | 'PENDING_PAGALEVE_APPROVAL'
   | 'HOMOLOGATING'
@@ -20,6 +22,7 @@ export type SplitAuthorizationStatus =
 
 export interface PixParceladoSettingsDTO {
   enabled_global: boolean;
+  integration_mode: PixParceladoIntegrationMode;
   environment: PixParceladoEnvironment;
   allow_real_transactions: boolean;
   woo_base_url: string;
@@ -51,19 +54,25 @@ export interface PixParceladoOrderDTO {
   amount: number;
   currency: string;
   installments_plan: number;
+  integration_mode: PixParceladoIntegrationMode;
   environment: PixParceladoEnvironment;
   woo_order_id: number | null;
   woo_order_status: string | null;
   pagaleve_checkout_id: string | null;
   pagaleve_payment_id: string | null;
+  /** Link white-label no domínio Benavera compartilhado com o paciente */
+  public_url: string;
+  /** URL interna do checkout de pagamento */
   payment_url: string | null;
   whatsapp_url?: string | null;
   status: PixParceladoStatus;
   verified_on_server: boolean;
   verified_at: string | null;
+  checkout_expires_at: string | null;
   paid_at: string | null;
   cancelled_at: string | null;
   refunded_at: string | null;
+  refund_id: string | null;
   split_mode: string;
   created_at: string;
   updated_at: string;
@@ -157,9 +166,16 @@ export function maskCpfForStorage(rawCpf: string | null | undefined): string | n
 }
 
 /**
- * Gera um rótulo comercial estritamente NÃO-CLÍNICO para enviar ao WooCommerce/Pagaleve.
+ * Valida código público de operação de Pix Parcelado (ex.: PIXPG-A1B2C3D4E5).
+ */
+export function isValidPixParceladoCode(code: string): boolean {
+  return /^PIXPG-[A-F0-9]{8,20}$/i.test(String(code || '').trim());
+}
+
+/**
+ * Gera um rótulo comercial estritamente NÃO-CLÍNICO para enviar à API de pagamento.
  * Em conformidade com a LGPD (Art. 11 — dados sensíveis de saúde), diagnósticos,
- * procedimentos médicos/odontológicos detalhados ou prontuários NUNCA são enviados ao gateway.
+ * procedimentos médicos/odontológicos detalhados ou prontuários NUNCA são enviados.
  */
 export function buildSanitizedExternalServiceLabel(operationCode: string): string {
   const safeCode = String(operationCode || '')
@@ -172,8 +188,34 @@ export function buildSanitizedExternalServiceLabel(operationCode: string): strin
 }
 
 /**
- * Mapeia o status oficial de um pedido WooCommerce (incluindo eventos do plugin wc-pagaleve)
- * para o status normalizado do módulo Pix Parcelado na Benavera.
+ * URL pública white-label no domínio oficial da Benavera enviada ao paciente.
+ */
+export function buildPixParceladoPublicPayUrl(
+  operationCode: string,
+  siteBaseUrl = 'https://www.benavera.com.br'
+): string {
+  const base = String(siteBaseUrl || 'https://www.benavera.com.br')
+    .trim()
+    .replace(/\/+$/, '');
+  return `${base}/pagar-pix/${encodeURIComponent(String(operationCode || '').trim())}`;
+}
+
+/**
+ * URL de retorno após conclusão ou cancelamento no fluxo de Pix Parcelado.
+ */
+export function buildPixParceladoReturnUrl(
+  operationCode: string,
+  outcome: 'approved' | 'cancelled',
+  siteBaseUrl = 'https://www.benavera.com.br'
+): string {
+  const base = String(siteBaseUrl || 'https://www.benavera.com.br')
+    .trim()
+    .replace(/\/+$/, '');
+  return `${base}/pagar-pix/${encodeURIComponent(String(operationCode || '').trim())}?outcome=${outcome}`;
+}
+
+/**
+ * Mapeia o status oficial de um pedido WooCommerce (modo legado) para o status normalizado.
  */
 export function mapWooOrderStatusToPixParcelado(
   wooStatus: string | null | undefined,
@@ -204,8 +246,7 @@ export function mapWooOrderStatusToPixParcelado(
 }
 
 /**
- * Monta a URL direta do checkout convidado WooCommerce (`order-pay`) para o paciente pagar
- * sem precisar criar conta ou fazer login no WordPress/WooCommerce.
+ * Monta a URL direta do checkout convidado WooCommerce (`order-pay`) quando o modo auxiliar estiver ativo.
  */
 export function buildWooGuestOrderPayUrl(params: {
   baseUrl: string;
@@ -225,7 +266,7 @@ export function buildWooGuestOrderPayUrl(params: {
 }
 
 /**
- * Calcula prévia das 4 parcelas quinzenais padrão da Pagaleve (25% no ato + 15, 30 e 45 dias).
+ * Calcula prévia das 4 parcelas quinzenais sem juros (25% no ato + 15, 30 e 45 dias).
  */
 export function calculateBiweeklyInstallmentsPreview(
   amountBrl: number,
@@ -256,7 +297,7 @@ export function calculateBiweeklyInstallmentsPreview(
 }
 
 /**
- * Monta link de envio via WhatsApp sem expor dados clínicos sensíveis (LGPD).
+ * Monta link de envio via WhatsApp (100% white-label Benavera — sem citar provedor nem dados clínicos).
  */
 export function buildPixParceladoWhatsAppUrl(params: {
   phone?: string | null;
@@ -279,10 +320,10 @@ export function buildPixParceladoWhatsAppUrl(params: {
 
   const greeting = firstName ? `Olá, ${firstName}!` : 'Olá!';
   const clinicPart = params.clinicName ? ` da *${params.clinicName}*` : '';
-  const sandboxNotice = params.isSandbox ? '\n_[AMBIENTE DE TESTES / SANDBOX]_' : '';
+  const sandboxNotice = params.isSandbox ? '\n_[AMBIENTE DE TESTES]_' : '';
 
   const text =
-    `${greeting} Segue o link seguro${clinicPart} para pagamento via *Pix Parcelado (Pagaleve)* no valor de *${fmt}* (em até *${parcelas}x de ${parcelaFmt}* quinzenais via Pix, sem precisar criar conta):${sandboxNotice}\n\n${params.paymentUrl}`;
+    `${greeting} Segue o link seguro${clinicPart} para pagamento via *Pix Parcelado* no valor de *${fmt}* (em até *${parcelas}x de ${parcelaFmt}* quinzenais via Pix, sem precisar de cartão de crédito):${sandboxNotice}\n\n${params.paymentUrl}`;
 
   const digits = onlyDigits(params.phone);
   const target =

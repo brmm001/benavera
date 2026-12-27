@@ -16,6 +16,12 @@ import {
   Printer,
   ArrowRight,
   Layers,
+  Zap,
+  ShieldCheck,
+  FileText,
+  Calendar,
+  Lock,
+  ExternalLink,
 } from 'lucide-react';
 import {
   TransparentPurchaseCardCheckout,
@@ -26,6 +32,13 @@ import {
   MIN_SPLIT_CARD_AMOUNT,
   type SplitPaymentState,
 } from '@/lib/card-links/split';
+import {
+  buildDebtConfessionContractText,
+  formatIsoDateUtc,
+  isValidCpfDigits,
+  onlyDigits,
+  type SmartInstallmentOptionSummary,
+} from '@/lib/card-links/smart-installment-math';
 
 function fmtBrl(v: number | null | undefined): string {
   return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(v || 0));
@@ -63,6 +76,52 @@ function formatBrandLabel(brand: string | null | undefined): string {
   return map[b] || (b ? b.toUpperCase() : 'Cartão de Crédito');
 }
 
+function fmtDateBr(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso));
+  if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+  return String(iso);
+}
+
+function fmtCpfInput(val: string): string {
+  const d = onlyDigits(val).slice(0, 11);
+  if (d.length <= 3) return d;
+  if (d.length <= 6) return `${d.slice(0, 3)}.${d.slice(3)}`;
+  if (d.length <= 9) return `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6)}`;
+  return `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}`;
+}
+
+function fmtPhoneInput(val: string): string {
+  const d = onlyDigits(val).slice(0, 11);
+  if (d.length <= 2) return d;
+  if (d.length <= 6) return `(${d.slice(0, 2)}) ${d.slice(2)}`;
+  if (d.length <= 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
+  return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
+}
+
+function fmtCepInput(val: string): string {
+  const d = onlyDigits(val).slice(0, 8);
+  if (d.length <= 5) return d;
+  return `${d.slice(0, 5)}-${d.slice(5)}`;
+}
+
+function fmtCardNumberInput(val: string): string {
+  const d = onlyDigits(val).slice(0, 19);
+  return d.replace(/(\d{4})(?=\d)/g, '$1 ');
+}
+
+const SMART_CYCLE_BADGE: Record<string, { label: string; color: string; bg: string; border: string }> = {
+  SCHEDULED: { label: 'Agendada', color: '#475569', bg: '#f8fafc', border: '#e2e8f0' },
+  CONFIRMED: { label: 'Paga', color: '#047857', bg: '#ecfdf5', border: '#a7f3d0' },
+  RECEIVED: { label: 'Liquidada', color: '#047857', bg: '#dcfce7', border: '#86efac' },
+  OVERDUE: { label: 'Em atraso', color: '#b91c1c', bg: '#fef2f2', border: '#fecaca' },
+  DUNNING_REQUESTED: { label: 'Negativação Serasa', color: '#9a3412', bg: '#ffedd5', border: '#fdba74' },
+  DUNNING_RECEIVED: { label: 'Regularizada', color: '#047857', bg: '#dcfce7', border: '#86efac' },
+  REFUNDED: { label: 'Estornada', color: '#dc2626', bg: '#fef2f2', border: '#fecaca' },
+  CHARGEBACK: { label: 'Contestação', color: '#dc2626', bg: '#fef2f2', border: '#fecaca' },
+  CANCELLED: { label: 'Cancelada', color: '#64748b', bg: '#f1f5f9', border: '#cbd5e1' },
+};
+
 interface ActivePixState {
   qrCode: string | null;
   qrCodeBase64: string | null;
@@ -80,7 +139,9 @@ function PagarCheckoutContent() {
   const [data, setData] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const [payTab, setPayTab] = useState<'CARD' | 'TWO_CARDS' | 'PIX'>('CARD');
+  const [payTab, setPayTab] = useState<
+    'CARD' | 'TWO_CARDS' | 'SMART_INSTALLMENT' | 'PIX_PARCELADO' | 'PIX'
+  >('CARD');
   const [cardError, setCardError] = useState<string | null>(null);
   const [pendingNotice, setPendingNotice] = useState<string | null>(null);
   const [splitCard1Input, setSplitCard1Input] = useState<string>('');
@@ -94,6 +155,34 @@ function PagarCheckoutContent() {
   const [pixCountdown, setPixCountdown] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const pixLoadedRef = React.useRef(false);
+
+  // Estado do formulário de Parcela Inteligente (Asaas Recorrente sem limite total)
+  const [smartCycles, setSmartCycles] = useState<number>(0);
+  const [smartHolderName, setSmartHolderName] = useState('');
+  const [smartHolderCpf, setSmartHolderCpf] = useState('');
+  const [smartHolderEmail, setSmartHolderEmail] = useState('');
+  const [smartHolderPhone, setSmartHolderPhone] = useState('');
+  const [smartPostalCode, setSmartPostalCode] = useState('');
+  const [smartAddress, setSmartAddress] = useState('');
+  const [smartAddressNumber, setSmartAddressNumber] = useState('');
+  const [smartProvince, setSmartProvince] = useState('');
+  const [smartCepLoading, setSmartCepLoading] = useState(false);
+  const [smartCardNumber, setSmartCardNumber] = useState('');
+  const [smartExpiryMonth, setSmartExpiryMonth] = useState('');
+  const [smartExpiryYear, setSmartExpiryYear] = useState('');
+  const [smartCcv, setSmartCcv] = useState('');
+  const [smartContractExpanded, setSmartContractExpanded] = useState(false);
+  const [smartContractAccepted, setSmartContractAccepted] = useState(false);
+  const [smartSubmitting, setSmartSubmitting] = useState(false);
+  const [smartError, setSmartError] = useState<string | null>(null);
+
+  // Estado do formulário de Pix Parcelado (4x quinzenais — 100% white-label)
+  const [pixParcName, setPixParcName] = useState('');
+  const [pixParcCpf, setPixParcCpf] = useState('');
+  const [pixParcEmail, setPixParcEmail] = useState('');
+  const [pixParcPhone, setPixParcPhone] = useState('');
+  const [pixParcSubmitting, setPixParcSubmitting] = useState(false);
+  const [pixParcError, setPixParcError] = useState<string | null>(null);
 
   const load = useCallback(
     async (forceSync = false, silent = false) => {
@@ -114,6 +203,21 @@ function PagarCheckoutContent() {
           if (d.activePix && !pixLoadedRef.current) {
             pixLoadedRef.current = true;
             setPixState(d.activePix);
+          }
+          if (
+            d.smartInstallmentEnabled &&
+            Array.isArray(d.smartInstallmentOptions) &&
+            d.smartInstallmentOptions.length > 0
+          ) {
+            const opts = d.smartInstallmentOptions as SmartInstallmentOptionSummary[];
+            setSmartCycles(prev =>
+              prev > 0 && opts.some(o => o.cycles === prev)
+                ? prev
+                : opts[opts.length - 1].cycles
+            );
+            if (!d.transparentCardEnabled && !d.checkoutUrl) {
+              setPayTab('SMART_INSTALLMENT');
+            }
           }
           const sp = d.splitPayment as SplitPaymentState | null | undefined;
           const totalGross = Number(d.grossAmount || d.netAmount || 0);
@@ -341,6 +445,160 @@ function PagarCheckoutContent() {
     setTimeout(() => setPixCopied(false), 2600);
   }
 
+  async function handleSmartCepChange(raw: string) {
+    const formatted = fmtCepInput(raw);
+    setSmartPostalCode(formatted);
+    const digits = onlyDigits(formatted);
+    if (digits.length === 8) {
+      setSmartCepLoading(true);
+      try {
+        const res = await fetch(`https://viacep.com.br/ws/${digits}/json/`);
+        const addr = await res.json().catch(() => null);
+        if (addr && !addr.erro) {
+          if (addr.logradouro) setSmartAddress(String(addr.logradouro));
+          if (addr.bairro) setSmartProvince(String(addr.bairro));
+        }
+      } catch {
+        // Preenchimento manual continua disponível
+      } finally {
+        setSmartCepLoading(false);
+      }
+    }
+  }
+
+  async function handleSmartInstallmentSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setSmartError(null);
+
+    if (!smartContractAccepted) {
+      setSmartError('É obrigatório ler e aceitar o Termo Eletrônico de Confissão de Dívida para prosseguir.');
+      return;
+    }
+    if (smartHolderName.trim().length < 3) {
+      setSmartError('Informe o nome completo do titular exatamente como consta no cartão.');
+      return;
+    }
+    if (!isValidCpfDigits(smartHolderCpf)) {
+      setSmartError('CPF inválido. Informe os 11 dígitos do CPF do titular.');
+      return;
+    }
+    if (!smartHolderEmail.includes('@')) {
+      setSmartError('Informe um e-mail válido para receber o contrato e os comprovantes mensais.');
+      return;
+    }
+    if (onlyDigits(smartHolderPhone).length < 10) {
+      setSmartError('Informe um celular/WhatsApp com DDD.');
+      return;
+    }
+    if (onlyDigits(smartPostalCode).length !== 8) {
+      setSmartError('Informe um CEP válido (8 dígitos).');
+      return;
+    }
+    if (!smartAddressNumber.trim()) {
+      setSmartError('Informe o número do endereço.');
+      return;
+    }
+    const cardDigits = onlyDigits(smartCardNumber);
+    if (cardDigits.length < 13 || cardDigits.length > 19) {
+      setSmartError('Número do cartão inválido.');
+      return;
+    }
+    const expM = Number(onlyDigits(smartExpiryMonth));
+    const expY = onlyDigits(smartExpiryYear);
+    if (expM < 1 || expM > 12 || expY.length < 2) {
+      setSmartError('Validade do cartão inválida (ex.: mês 08, ano 2029).');
+      return;
+    }
+    if (onlyDigits(smartCcv).length < 3 || onlyDigits(smartCcv).length > 4) {
+      setSmartError('Código de segurança (CVV) inválido.');
+      return;
+    }
+
+    setSmartSubmitting(true);
+    try {
+      const res = await fetch(`/api/pagar/${encodeURIComponent(code)}/pay`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          method: 'SMART_INSTALLMENT',
+          cycles: smartCycles,
+          contractAccepted: true,
+          holderName: smartHolderName.trim(),
+          holderCpf: onlyDigits(smartHolderCpf),
+          holderEmail: smartHolderEmail.trim().toLowerCase(),
+          holderPhone: onlyDigits(smartHolderPhone),
+          postalCode: onlyDigits(smartPostalCode),
+          address: smartAddress.trim(),
+          addressNumber: smartAddressNumber.trim(),
+          province: smartProvince.trim(),
+          cardNumber: cardDigits,
+          expiryMonth: String(expM).padStart(2, '0'),
+          expiryYear: expY.length === 2 ? `20${expY}` : expY,
+          ccv: onlyDigits(smartCcv),
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || !d.success) {
+        setSmartError(
+          d.error ||
+            'Não foi possível autorizar a 1ª parcela neste cartão. Revise os dados ou tente outro cartão.'
+        );
+        return;
+      }
+      // Limpa dados sensíveis do estado em memória imediatamente após o envio
+      setSmartCardNumber('');
+      setSmartCcv('');
+      await load(false, true);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch {
+      setSmartError('Erro de conexão ao processar a Parcela Inteligente. Tente novamente.');
+    } finally {
+      setSmartSubmitting(false);
+    }
+  }
+
+  async function handlePixParceladoSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setPixParcError(null);
+
+    if (pixParcName.trim().length < 3) {
+      setPixParcError('Informe seu nome completo para continuar no Pix Parcelado.');
+      return;
+    }
+    const cpfDigits = onlyDigits(pixParcCpf);
+    if (cpfDigits.length > 0 && !isValidCpfDigits(cpfDigits)) {
+      setPixParcError('CPF inválido. Confira os 11 dígitos ou deixe em branco.');
+      return;
+    }
+
+    setPixParcSubmitting(true);
+    try {
+      const res = await fetch(`/api/pagar/${encodeURIComponent(code)}/pay`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          method: 'PIX_PARCELADO',
+          payerName: pixParcName.trim(),
+          payerCpf: cpfDigits.length === 11 ? cpfDigits : undefined,
+          payerEmail: pixParcEmail.trim().toLowerCase() || undefined,
+          payerPhone: onlyDigits(pixParcPhone) || undefined,
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || !d.success || !d.checkoutUrl) {
+        setPixParcError(
+          d.error || 'Não foi possível iniciar o Pix Parcelado agora. Tente novamente.'
+        );
+        return;
+      }
+      window.location.href = String(d.checkoutUrl);
+    } catch {
+      setPixParcError('Erro de conexão ao iniciar o Pix Parcelado. Tente novamente.');
+    } finally {
+      setPixParcSubmitting(false);
+    }
+  }
+
   // ── Loading State ──────────────────────────────────────────────────────────
   if (loading) {
     return (
@@ -432,8 +690,37 @@ function PagarCheckoutContent() {
     );
   }
 
-  const isPaid = data.status === 'PAID';
+  const isSmartRecurringView = Boolean(
+    data.paymentMode === 'SMART_INSTALLMENT' &&
+      data.smartRecurringState &&
+      ['ACTIVE_RECURRING', 'OVERDUE_RECURRING', 'PAID'].includes(data.status)
+  );
+  const isPaid = data.status === 'PAID' && !isSmartRecurringView;
   const isClosed = ['CANCELLED', 'EXPIRED', 'REFUNDED', 'CHARGEBACK'].includes(data.status);
+  const smartOptionsList: SmartInstallmentOptionSummary[] = Array.isArray(
+    data.smartInstallmentOptions
+  )
+    ? data.smartInstallmentOptions
+    : [];
+  const selectedSmartOpt: SmartInstallmentOptionSummary | null =
+    smartOptionsList.find(o => o.cycles === smartCycles) ||
+    smartOptionsList[smartOptionsList.length - 1] ||
+    null;
+  const smartContractPreviewText = selectedSmartOpt
+    ? buildDebtConfessionContractText({
+        clinicName: String(data.clinicNome || 'Clínica Parceira'),
+        clinicCnpj: data.smartInstallmentTerms?.clinicCnpj || null,
+        patientName: smartHolderName.trim() || data.patientFirstName || '[Titular do Cartão]',
+        patientCpf: smartHolderCpf || '___.___.___-__',
+        descricao: String(data.descricao || 'Tratamento Clínico'),
+        cycles: selectedSmartOpt.cycles,
+        cycleAmount: selectedSmartOpt.cycleGrossAmount,
+        totalAmount: selectedSmartOpt.grossTotalAmount,
+        finePercent: Number(data.smartInstallmentTerms?.finePercent ?? 2),
+        interestMonthlyPercent: Number(data.smartInstallmentTerms?.interestMonthlyPercent ?? 1),
+        firstDueDate: formatIsoDateUtc(new Date()),
+      })
+    : '';
   const netAmountNum = Number(data.netAmount || 0);
   const grossAmountNum = Number(data.grossAmount || netAmountNum);
   const pixAmountNum = Number(data.pixAmount || netAmountNum);
@@ -467,7 +754,7 @@ function PagarCheckoutContent() {
   const quickInstOptions = realInstList.filter((o) =>
     [3, 6, 12, maxInstOption?.parcelas].includes(o.parcelas)
   );
-  const activeStep = isPaid ? 3 : 2;
+  const activeStep = isPaid || isSmartRecurringView ? 3 : 2;
 
   return (
     <div
@@ -613,8 +900,275 @@ function PagarCheckoutContent() {
       </header>
 
       <main style={{ maxWidth: '1080px', margin: '0 auto', padding: '28px 20px 0' }}>
-        {/* ── TELA DE SUCESSO / COMPROVANTE DIGITAL ────────────────────────── */}
-        {isPaid ? (
+        {/* ── TELA DE COMPROVANTE / CRONOGRAMA DA PARCELA INTELIGENTE ──────── */}
+        {isSmartRecurringView ? (
+          <div
+            style={{
+              maxWidth: '720px',
+              margin: '12px auto 0',
+              background: '#fff',
+              borderRadius: '24px',
+              border:
+                data.status === 'OVERDUE_RECURRING'
+                  ? '1px solid #fecaca'
+                  : data.status === 'PAID'
+                    ? '1px solid #a7f3d0'
+                    : '1px solid #c7d2fe',
+              overflow: 'hidden',
+              boxShadow: '0 20px 50px rgba(30,27,75,0.12)',
+              animation: 'bvPopIn 0.35s ease',
+            }}
+          >
+            <div
+              style={{
+                background:
+                  data.status === 'OVERDUE_RECURRING'
+                    ? 'linear-gradient(135deg, #991b1b 0%, #dc2626 100%)'
+                    : data.status === 'PAID'
+                      ? 'linear-gradient(135deg, #065f46 0%, #059669 60%, #10b981 100%)'
+                      : 'linear-gradient(135deg, #1e1b4b 0%, #4338ca 60%, #6366f1 100%)',
+                color: '#fff',
+                padding: '32px 28px',
+                textAlign: 'center',
+              }}
+            >
+              <div
+                style={{
+                  width: 64,
+                  height: 64,
+                  borderRadius: '99px',
+                  background: 'rgba(255,255,255,0.18)',
+                  border: '2px solid rgba(255,255,255,0.45)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  margin: '0 auto 14px',
+                }}
+              >
+                {data.status === 'OVERDUE_RECURRING' ? (
+                  <AlertTriangle size={34} />
+                ) : data.status === 'PAID' ? (
+                  <CheckCircle2 size={36} />
+                ) : (
+                  <Zap size={34} />
+                )}
+              </div>
+              <div
+                style={{
+                  display: 'inline-block',
+                  padding: '4px 12px',
+                  borderRadius: '99px',
+                  background: 'rgba(255,255,255,0.18)',
+                  fontSize: '11.5px',
+                  fontWeight: 800,
+                  letterSpacing: '0.04em',
+                  marginBottom: '8px',
+                }}
+              >
+                {data.status === 'OVERDUE_RECURRING'
+                  ? 'PARCELA EM ATRASO — REGULARIZAÇÃO NECESSÁRIA'
+                  : data.status === 'PAID'
+                    ? 'PARCELA INTELIGENTE QUITADA'
+                    : 'PARCELA INTELIGENTE ATIVA — COBRANÇA PROGRAMADA'}
+              </div>
+              <h1 style={{ margin: '0 0 8px', fontSize: '24px', fontWeight: 900 }}>
+                {data.smartRecurringState.cyclesPaid} de {data.smartRecurringState.cyclesTotal} parcelas pagas
+              </h1>
+              <p style={{ margin: 0, fontSize: '14px', color: 'rgba(255,255,255,0.9)' }}>
+                {data.status === 'OVERDUE_RECURRING'
+                  ? 'Identificamos uma falha na cobrança mensal do seu cartão. Regularize abaixo para evitar encargos e negativação.'
+                  : data.status === 'PAID'
+                    ? `Todas as parcelas do seu tratamento na clínica ${data.clinicNome} foram liquidadas com sucesso.`
+                    : `Sua cobrança recorrente de ${fmtBrl(data.smartRecurringState.cycleAmount)}/mês sem travar o limite total está ativa em ${data.clinicNome}.`}
+              </p>
+            </div>
+
+            <div style={{ padding: '26px 28px', display: 'grid', gap: '18px' }}>
+              {/* Resumo do Contrato */}
+              <div
+                style={{
+                  background: '#f8fafc',
+                  border: '1px solid #e2e8f0',
+                  borderRadius: '16px',
+                  padding: '16px 18px',
+                  display: 'grid',
+                  gap: '10px',
+                  fontSize: '13.5px',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px' }}>
+                  <span style={{ color: '#64748b' }}>Protocolo</span>
+                  <strong style={{ fontFamily: 'monospace' }}>{String(data.code).toUpperCase()}</strong>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px' }}>
+                  <span style={{ color: '#64748b' }}>Clínica</span>
+                  <strong>{data.clinicNome}</strong>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px' }}>
+                  <span style={{ color: '#64748b' }}>Procedimento</span>
+                  <strong style={{ textAlign: 'right' }}>{data.descricao}</strong>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px' }}>
+                  <span style={{ color: '#64748b' }}>Valor da parcela mensal</span>
+                  <strong style={{ color: '#3730a3' }}>
+                    {fmtBrl(data.smartRecurringState.cycleAmount)} / mês
+                  </strong>
+                </div>
+                {data.smartRecurringState.nextDueDate && data.status !== 'PAID' && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px' }}>
+                    <span style={{ color: '#64748b' }}>Próximo vencimento</span>
+                    <strong>{fmtDateBr(data.smartRecurringState.nextDueDate)}</strong>
+                  </div>
+                )}
+                {data.smartRecurringState.contractHash && (
+                  <div
+                    style={{
+                      marginTop: '4px',
+                      paddingTop: '10px',
+                      borderTop: '1px dashed #cbd5e1',
+                      fontSize: '11.5px',
+                      color: '#475569',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 700, color: '#1e293b', marginBottom: '3px' }}>
+                      <ShieldCheck size={14} color="#4338ca" />
+                      Termo Eletrônico de Confissão de Dívida assinado ({data.smartRecurringState.contractVersion || 'v1.0'})
+                    </div>
+                    <div>Aceito em: {fmtDateTimeBr(data.smartRecurringState.contractAcceptedAt)}</div>
+                    <div style={{ fontFamily: 'monospace', wordBreak: 'break-all', marginTop: '2px', color: '#64748b' }}>
+                      SHA-256: {data.smartRecurringState.contractHash}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Cronograma de Ciclos */}
+              <div>
+                <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#334155', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <Calendar size={14} />
+                  Cronograma de parcelas ({data.smartRecurringState.cyclesTotal} ciclos)
+                </div>
+                <div style={{ display: 'grid', gap: '8px' }}>
+                  {(data.smartRecurringState.cycles || []).map((c: any) => {
+                    const badge = SMART_CYCLE_BADGE[c.status] || SMART_CYCLE_BADGE.SCHEDULED;
+                    return (
+                      <div
+                        key={c.cycleNumber}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '10px',
+                          flexWrap: 'wrap',
+                          padding: '10px 14px',
+                          borderRadius: '12px',
+                          border: `1px solid ${badge.border}`,
+                          background: badge.bg,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                          <span style={{ fontWeight: 800, fontSize: '13px', color: '#0f172a' }}>
+                            Parcela {c.cycleNumber}/{c.totalCycles}
+                          </span>
+                          <span style={{ fontSize: '12.5px', color: '#475569' }}>
+                            Venc. {fmtDateBr(c.dueDate)}
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                          <strong style={{ fontSize: '13.5px', color: '#0f172a' }}>{fmtBrl(c.amount)}</strong>
+                          <span
+                            style={{
+                              fontSize: '11px',
+                              fontWeight: 800,
+                              color: badge.color,
+                              background: '#fff',
+                              border: `1px solid ${badge.border}`,
+                              padding: '2px 8px',
+                              borderRadius: '99px',
+                            }}
+                          >
+                            {badge.label}
+                          </span>
+                          {c.invoiceUrl && (
+                            <a
+                              href={c.invoiceUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                padding: '5px 10px',
+                                borderRadius: '8px',
+                                background: '#dc2626',
+                                color: '#fff',
+                                fontSize: '11.5px',
+                                fontWeight: 800,
+                                textDecoration: 'none',
+                              }}
+                            >
+                              Regularizar <ExternalLink size={12} />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="no-print" style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  disabled={syncing}
+                  onClick={() => load(true)}
+                  style={{
+                    flex: '1 1 200px',
+                    padding: '12px 16px',
+                    borderRadius: '12px',
+                    border: '1.5px solid #c7d2fe',
+                    background: '#eef2ff',
+                    color: '#3730a3',
+                    fontSize: '13.5px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    fontFamily: 'inherit',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '7px',
+                  }}
+                >
+                  <RefreshCw size={15} />
+                  {syncing ? 'Atualizando parcelas…' : 'Atualizar status das parcelas'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  style={{
+                    flex: '1 1 200px',
+                    padding: '12px 16px',
+                    borderRadius: '12px',
+                    border: '1.5px solid #cbd5e1',
+                    background: '#fff',
+                    color: '#1e293b',
+                    fontSize: '13.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    fontFamily: 'inherit',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '7px',
+                  }}
+                >
+                  <Printer size={15} />
+                  Imprimir / salvar PDF
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : isPaid ? (
           <div
             style={{
               maxWidth: '640px',
@@ -827,8 +1381,12 @@ function PagarCheckoutContent() {
                     </p>
                   </div>
 
-                  {/* Seletor visual: 1 Cartão · 2 Cartões · PIX */}
-                  {(data.transparentPixEnabled || data.splitPaymentEnabled) && !isCard1Locked && (
+                  {/* Seletor visual: 1 Cartão · 2 Cartões · Parcela Inteligente · Pix Parcelado · PIX */}
+                  {(data.transparentPixEnabled ||
+                    data.splitPaymentEnabled ||
+                    data.smartInstallmentEnabled ||
+                    data.pixParceladoEnabled) &&
+                    !isCard1Locked && (
                     <div className="bv-method-grid" style={{ marginBottom: '22px' }}>
                       <button
                         type="button"
@@ -836,6 +1394,8 @@ function PagarCheckoutContent() {
                           setPayTab('CARD');
                           setPixError(null);
                           setCardError(null);
+                          setSmartError(null);
+                          setPixParcError(null);
                         }}
                         style={{
                           textAlign: 'left',
@@ -889,6 +1449,149 @@ function PagarCheckoutContent() {
                           Valor total em um cartão
                         </div>
                       </button>
+
+                      {data.smartInstallmentEnabled && selectedSmartOpt && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPayTab('SMART_INSTALLMENT');
+                            setPixError(null);
+                            setCardError(null);
+                            setSmartError(null);
+                          }}
+                          style={{
+                            textAlign: 'left',
+                            padding: '14px 14px',
+                            borderRadius: '14px',
+                            border:
+                              payTab === 'SMART_INSTALLMENT'
+                                ? '2px solid #0284c7'
+                                : '1.5px solid #bae6fd',
+                            background:
+                              payTab === 'SMART_INSTALLMENT'
+                                ? 'linear-gradient(135deg, #f0f9ff 0%, #e0f2fe 100%)'
+                                : '#f8fafc',
+                            cursor: 'pointer',
+                            fontFamily: 'inherit',
+                            boxShadow:
+                              payTab === 'SMART_INSTALLMENT'
+                                ? '0 8px 20px rgba(2,132,199,0.16)'
+                                : 'none',
+                            transition: 'all 0.16s ease',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px', gap: '4px' }}>
+                            <span
+                              style={{
+                                width: 32,
+                                height: 32,
+                                borderRadius: '10px',
+                                background: payTab === 'SMART_INSTALLMENT' ? '#0284c7' : '#e0f2fe',
+                                color: payTab === 'SMART_INSTALLMENT' ? '#fff' : '#0369a1',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                flexShrink: 0,
+                              }}
+                            >
+                              <Zap size={17} />
+                            </span>
+                            <span
+                              style={{
+                                fontSize: '10px',
+                                fontWeight: 800,
+                                color: '#0369a1',
+                                background: '#e0f2fe',
+                                padding: '2px 7px',
+                                borderRadius: '99px',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              Sem travar limite
+                            </span>
+                          </div>
+                          <div style={{ fontSize: '14px', fontWeight: 800, color: '#0f172a' }}>
+                            Parcela Inteligente
+                          </div>
+                          <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '2px' }}>
+                            Até {smartOptionsList[smartOptionsList.length - 1]?.cycles}x de{' '}
+                            {fmtBrl(smartOptionsList[smartOptionsList.length - 1]?.cycleGrossAmount)}/mês
+                          </div>
+                        </button>
+                      )}
+
+                      {data.pixParceladoEnabled &&
+                        Array.isArray(data.pixParceladoSchedule) &&
+                        data.pixParceladoSchedule.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPayTab('PIX_PARCELADO');
+                              setPixError(null);
+                              setCardError(null);
+                              setSmartError(null);
+                              setPixParcError(null);
+                            }}
+                            style={{
+                              textAlign: 'left',
+                              padding: '14px 14px',
+                              borderRadius: '14px',
+                              border:
+                                payTab === 'PIX_PARCELADO'
+                                  ? '2px solid #059669'
+                                  : '1.5px solid #a7f3d0',
+                              background:
+                                payTab === 'PIX_PARCELADO'
+                                  ? 'linear-gradient(135deg, #ecfdf5 0%, #f0fdf4 100%)'
+                                  : '#fff',
+                              cursor: 'pointer',
+                              fontFamily: 'inherit',
+                              boxShadow:
+                                payTab === 'PIX_PARCELADO'
+                                  ? '0 8px 20px rgba(5,150,105,0.14)'
+                                  : 'none',
+                              transition: 'all 0.16s ease',
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px', gap: '4px' }}>
+                              <span
+                                style={{
+                                  width: 32,
+                                  height: 32,
+                                  borderRadius: '10px',
+                                  background: payTab === 'PIX_PARCELADO' ? '#059669' : '#ecfdf5',
+                                  color: payTab === 'PIX_PARCELADO' ? '#fff' : '#047857',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  flexShrink: 0,
+                                }}
+                              >
+                                <QrCode size={17} />
+                              </span>
+                              <span
+                                style={{
+                                  fontSize: '10px',
+                                  fontWeight: 800,
+                                  color: '#047857',
+                                  background: '#d1fae5',
+                                  padding: '2px 7px',
+                                  borderRadius: '99px',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                Sem cartão · {data.pixParceladoInstallments || 4}x
+                              </span>
+                            </div>
+                            <div style={{ fontSize: '14px', fontWeight: 800, color: '#0f172a' }}>
+                              Pix Parcelado
+                            </div>
+                            <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '2px' }}>
+                              {data.pixParceladoSchedule.length}x de{' '}
+                              {fmtBrl(data.pixParceladoSchedule[0]?.valor)} quinzenais
+                            </div>
+                          </button>
+                        )}
 
                       {data.splitPaymentEnabled && (
                         <button
@@ -1650,6 +2353,733 @@ function PagarCheckoutContent() {
                       )}
                     </div>
                   )}
+
+                  {/* ── CONTEÚDO ABA PARCELA INTELIGENTE (SEM OCUPAR LIMITE TOTAL) ── */}
+                  {payTab === 'SMART_INSTALLMENT' &&
+                    data.smartInstallmentEnabled &&
+                    selectedSmartOpt && (
+                      <form onSubmit={handleSmartInstallmentSubmit} style={{ display: 'grid', gap: '18px' }}>
+                        {/* Explicação transparente */}
+                        <div
+                          style={{
+                            padding: '14px 16px',
+                            borderRadius: '14px',
+                            background: 'linear-gradient(135deg, #f0f9ff 0%, #eef2ff 100%)',
+                            border: '1px solid #bae6fd',
+                            color: '#0c4a6e',
+                            fontSize: '13px',
+                            lineHeight: 1.55,
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '7px', fontWeight: 800, marginBottom: '4px', fontSize: '13.5px' }}>
+                            <Zap size={16} color="#0284c7" />
+                            Como funciona a Parcela Inteligente
+                          </div>
+                          <div>
+                            Você só precisa ter <strong>{fmtBrl(selectedSmartOpt.cycleGrossAmount)}</strong> de
+                            limite livre hoje — o valor total (<strong>{fmtBrl(selectedSmartOpt.grossTotalAmount)}</strong>)
+                            não é bloqueado no seu cartão. A cobrança ocorre automaticamente todo mês durante{' '}
+                            <strong>{selectedSmartOpt.cycles} meses</strong> e encerra sozinha na última parcela.
+                          </div>
+                        </div>
+
+                        {smartError && (
+                          <div
+                            style={{
+                              padding: '13px 15px',
+                              borderRadius: '12px',
+                              background: '#fef2f2',
+                              border: '1px solid #fecaca',
+                              color: '#991b1b',
+                              fontSize: '13px',
+                              lineHeight: 1.5,
+                              display: 'flex',
+                              alignItems: 'flex-start',
+                              gap: '8px',
+                            }}
+                          >
+                            <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: '2px' }} />
+                            <div>
+                              <strong>Não foi possível concluir:</strong> {smartError}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* 1. Escolha das parcelas mensais */}
+                        <div>
+                          <label
+                            htmlFor="smart-cycles-select"
+                            style={{ display: 'block', fontSize: '12.5px', fontWeight: 800, color: '#1e293b', marginBottom: '6px' }}
+                          >
+                            1. Escolha a quantidade de parcelas mensais
+                          </label>
+                          <select
+                            id="smart-cycles-select"
+                            value={selectedSmartOpt.cycles}
+                            onChange={e => setSmartCycles(Number(e.target.value))}
+                            style={{
+                              width: '100%',
+                              padding: '12px 14px',
+                              borderRadius: '11px',
+                              border: '1.5px solid #0284c7',
+                              background: '#fff',
+                              fontSize: '14.5px',
+                              fontWeight: 800,
+                              color: '#0f172a',
+                              fontFamily: 'inherit',
+                            }}
+                          >
+                            {smartOptionsList.map(opt => (
+                              <option key={opt.cycles} value={opt.cycles}>
+                                {opt.cycles}x mensais de {fmtBrl(opt.cycleGrossAmount)} (Total: {fmtBrl(opt.grossTotalAmount)})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {/* 2. Dados do Titular e Endereço */}
+                        <div style={{ display: 'grid', gap: '11px' }}>
+                          <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#1e293b' }}>
+                            2. Dados do titular do cartão e contrato
+                          </div>
+
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px' }}>
+                            <div>
+                              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                                Nome completo (como no cartão) *
+                              </label>
+                              <input
+                                type="text"
+                                required
+                                value={smartHolderName}
+                                onChange={e => setSmartHolderName(e.target.value)}
+                                placeholder="Ex.: Maria Aparecida Silva"
+                                style={{
+                                  width: '100%',
+                                  padding: '10px 12px',
+                                  borderRadius: '10px',
+                                  border: '1px solid #cbd5e1',
+                                  fontSize: '13.5px',
+                                  boxSizing: 'border-box',
+                                  fontFamily: 'inherit',
+                                }}
+                              />
+                            </div>
+                            <div>
+                              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                                CPF do titular *{' '}
+                                {onlyDigits(smartHolderCpf).length === 11 && (
+                                  <span style={{ color: isValidCpfDigits(smartHolderCpf) ? '#047857' : '#dc2626', fontWeight: 800 }}>
+                                    {isValidCpfDigits(smartHolderCpf) ? '✓ válido' : '✗ inválido'}
+                                  </span>
+                                )}
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                required
+                                value={smartHolderCpf}
+                                onChange={e => setSmartHolderCpf(fmtCpfInput(e.target.value))}
+                                placeholder="000.000.000-00"
+                                style={{
+                                  width: '100%',
+                                  padding: '10px 12px',
+                                  borderRadius: '10px',
+                                  border: '1px solid #cbd5e1',
+                                  fontSize: '13.5px',
+                                  boxSizing: 'border-box',
+                                  fontFamily: 'inherit',
+                                }}
+                              />
+                            </div>
+                          </div>
+
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px' }}>
+                            <div>
+                              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                                E-mail para comprovantes *
+                              </label>
+                              <input
+                                type="email"
+                                required
+                                value={smartHolderEmail}
+                                onChange={e => setSmartHolderEmail(e.target.value)}
+                                placeholder="voce@email.com"
+                                style={{
+                                  width: '100%',
+                                  padding: '10px 12px',
+                                  borderRadius: '10px',
+                                  border: '1px solid #cbd5e1',
+                                  fontSize: '13.5px',
+                                  boxSizing: 'border-box',
+                                  fontFamily: 'inherit',
+                                }}
+                              />
+                            </div>
+                            <div>
+                              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                                WhatsApp / Celular *
+                              </label>
+                              <input
+                                type="tel"
+                                inputMode="tel"
+                                required
+                                value={smartHolderPhone}
+                                onChange={e => setSmartHolderPhone(fmtPhoneInput(e.target.value))}
+                                placeholder="(11) 99999-9999"
+                                style={{
+                                  width: '100%',
+                                  padding: '10px 12px',
+                                  borderRadius: '10px',
+                                  border: '1px solid #cbd5e1',
+                                  fontSize: '13.5px',
+                                  boxSizing: 'border-box',
+                                  fontFamily: 'inherit',
+                                }}
+                              />
+                            </div>
+                          </div>
+
+                          <div style={{ display: 'grid', gridTemplateColumns: '135px 1fr 95px', gap: '10px' }}>
+                            <div>
+                              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                                CEP * {smartCepLoading && <span style={{ color: '#0284c7' }}>…</span>}
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                required
+                                value={smartPostalCode}
+                                onChange={e => handleSmartCepChange(e.target.value)}
+                                placeholder="00000-000"
+                                style={{
+                                  width: '100%',
+                                  padding: '10px 12px',
+                                  borderRadius: '10px',
+                                  border: '1px solid #cbd5e1',
+                                  fontSize: '13.5px',
+                                  boxSizing: 'border-box',
+                                  fontFamily: 'inherit',
+                                }}
+                              />
+                            </div>
+                            <div>
+                              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                                Endereço (rua/av.)
+                              </label>
+                              <input
+                                type="text"
+                                value={smartAddress}
+                                onChange={e => setSmartAddress(e.target.value)}
+                                placeholder="Rua das Flores"
+                                style={{
+                                  width: '100%',
+                                  padding: '10px 12px',
+                                  borderRadius: '10px',
+                                  border: '1px solid #cbd5e1',
+                                  fontSize: '13.5px',
+                                  boxSizing: 'border-box',
+                                  fontFamily: 'inherit',
+                                }}
+                              />
+                            </div>
+                            <div>
+                              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                                Nº *
+                              </label>
+                              <input
+                                type="text"
+                                required
+                                value={smartAddressNumber}
+                                onChange={e => setSmartAddressNumber(e.target.value)}
+                                placeholder="123"
+                                style={{
+                                  width: '100%',
+                                  padding: '10px 12px',
+                                  borderRadius: '10px',
+                                  border: '1px solid #cbd5e1',
+                                  fontSize: '13.5px',
+                                  boxSizing: 'border-box',
+                                  fontFamily: 'inherit',
+                                }}
+                              />
+                            </div>
+                          </div>
+
+                          <div>
+                            <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                              Bairro
+                            </label>
+                            <input
+                              type="text"
+                              value={smartProvince}
+                              onChange={e => setSmartProvince(e.target.value)}
+                              placeholder="Centro"
+                              style={{
+                                width: '100%',
+                                padding: '10px 12px',
+                                borderRadius: '10px',
+                                border: '1px solid #cbd5e1',
+                                fontSize: '13.5px',
+                                boxSizing: 'border-box',
+                                fontFamily: 'inherit',
+                              }}
+                            />
+                          </div>
+                        </div>
+
+                        {/* 3. Dados do Cartão */}
+                        <div
+                          style={{
+                            padding: '15px 16px',
+                            borderRadius: '14px',
+                            background: '#f8fafc',
+                            border: '1px solid #e2e8f0',
+                            display: 'grid',
+                            gap: '10px',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' }}>
+                            <span style={{ fontSize: '12.5px', fontWeight: 800, color: '#1e293b' }}>
+                              3. Dados do cartão de crédito
+                            </span>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11px', fontWeight: 700, color: '#047857' }}>
+                              <Lock size={12} /> Criptografado · Nunca armazenamos número ou CVV
+                            </span>
+                          </div>
+
+                          <div>
+                            <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                              Número do cartão *
+                            </label>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              autoComplete="cc-number"
+                              required
+                              value={smartCardNumber}
+                              onChange={e => setSmartCardNumber(fmtCardNumberInput(e.target.value))}
+                              placeholder="0000 0000 0000 0000"
+                              style={{
+                                width: '100%',
+                                padding: '11px 12px',
+                                borderRadius: '10px',
+                                border: '1px solid #cbd5e1',
+                                background: '#fff',
+                                fontSize: '15px',
+                                fontWeight: 700,
+                                letterSpacing: '0.04em',
+                                boxSizing: 'border-box',
+                                fontFamily: 'inherit',
+                              }}
+                            />
+                          </div>
+
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
+                            <div>
+                              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                                Mês (MM) *
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                autoComplete="cc-exp-month"
+                                required
+                                maxLength={2}
+                                value={smartExpiryMonth}
+                                onChange={e => setSmartExpiryMonth(onlyDigits(e.target.value).slice(0, 2))}
+                                placeholder="08"
+                                style={{
+                                  width: '100%',
+                                  padding: '10px 12px',
+                                  borderRadius: '10px',
+                                  border: '1px solid #cbd5e1',
+                                  background: '#fff',
+                                  fontSize: '14px',
+                                  boxSizing: 'border-box',
+                                  fontFamily: 'inherit',
+                                }}
+                              />
+                            </div>
+                            <div>
+                              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                                Ano (AAAA) *
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                autoComplete="cc-exp-year"
+                                required
+                                maxLength={4}
+                                value={smartExpiryYear}
+                                onChange={e => setSmartExpiryYear(onlyDigits(e.target.value).slice(0, 4))}
+                                placeholder="2029"
+                                style={{
+                                  width: '100%',
+                                  padding: '10px 12px',
+                                  borderRadius: '10px',
+                                  border: '1px solid #cbd5e1',
+                                  background: '#fff',
+                                  fontSize: '14px',
+                                  boxSizing: 'border-box',
+                                  fontFamily: 'inherit',
+                                }}
+                              />
+                            </div>
+                            <div>
+                              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                                CVV *
+                              </label>
+                              <input
+                                type="password"
+                                inputMode="numeric"
+                                autoComplete="cc-csc"
+                                required
+                                maxLength={4}
+                                value={smartCcv}
+                                onChange={e => setSmartCcv(onlyDigits(e.target.value).slice(0, 4))}
+                                placeholder="123"
+                                style={{
+                                  width: '100%',
+                                  padding: '10px 12px',
+                                  borderRadius: '10px',
+                                  border: '1px solid #cbd5e1',
+                                  background: '#fff',
+                                  fontSize: '14px',
+                                  boxSizing: 'border-box',
+                                  fontFamily: 'inherit',
+                                }}
+                              />
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* 4. Termo Eletrônico de Confissão de Dívida */}
+                        <div
+                          style={{
+                            padding: '15px 16px',
+                            borderRadius: '14px',
+                            background: '#fffbeb',
+                            border: '1px solid #fde68a',
+                            display: 'grid',
+                            gap: '10px',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '7px', fontSize: '12.5px', fontWeight: 800, color: '#92400e' }}>
+                              <FileText size={15} />
+                              4. Termo Eletrônico de Confissão de Dívida ({data.smartInstallmentTerms?.version || 'v1.0'})
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setSmartContractExpanded(v => !v)}
+                              style={{
+                                border: '1px solid #f59e0b',
+                                background: '#fff',
+                                color: '#92400e',
+                                borderRadius: '8px',
+                                padding: '4px 10px',
+                                fontSize: '11.5px',
+                                fontWeight: 800,
+                                cursor: 'pointer',
+                                fontFamily: 'inherit',
+                              }}
+                            >
+                              {smartContractExpanded ? 'Ocultar texto integral' : 'Ler contrato completo'}
+                            </button>
+                          </div>
+
+                          <div style={{ fontSize: '12px', color: '#78350f', lineHeight: 1.55 }}>
+                            • Confissão de dívida no total de <strong>{fmtBrl(selectedSmartOpt.grossTotalAmount)}</strong> em{' '}
+                            <strong>{selectedSmartOpt.cycles}x mensais de {fmtBrl(selectedSmartOpt.cycleGrossAmount)}</strong>.<br />
+                            • O bloqueio ou cancelamento do cartão junto ao banco emissor <strong>não extingue</strong> o saldo devedor.<br />
+                            • Atraso sujeito a multa de{' '}
+                            <strong>{Number(data.smartInstallmentTerms?.finePercent ?? 2).toFixed(2).replace('.', ',')}%</strong> + juros de{' '}
+                            <strong>{Number(data.smartInstallmentTerms?.interestMonthlyPercent ?? 1).toFixed(2).replace('.', ',')}% a.m.</strong>
+                            {data.smartInstallmentTerms?.dunningEnabled !== false &&
+                              ', cobrança substitutiva por PIX/Boleto e negativação no Serasa/SPC após notificação prévia.'}
+                          </div>
+
+                          {smartContractExpanded && (
+                            <pre
+                              style={{
+                                margin: 0,
+                                padding: '12px',
+                                borderRadius: '10px',
+                                background: '#fff',
+                                border: '1px solid #fde68a',
+                                fontSize: '11.5px',
+                                lineHeight: 1.55,
+                                color: '#1e293b',
+                                whiteSpace: 'pre-wrap',
+                                fontFamily: 'Inter, system-ui, sans-serif',
+                                maxHeight: '240px',
+                                overflowY: 'auto',
+                              }}
+                            >
+                              {smartContractPreviewText}
+                            </pre>
+                          )}
+
+                          <label
+                            style={{
+                              display: 'flex',
+                              alignItems: 'flex-start',
+                              gap: '10px',
+                              cursor: 'pointer',
+                              fontSize: '12.5px',
+                              fontWeight: 700,
+                              color: '#1e293b',
+                              lineHeight: 1.45,
+                              background: '#fff',
+                              padding: '10px 12px',
+                              borderRadius: '10px',
+                              border: smartContractAccepted ? '1.5px solid #059669' : '1px solid #fcd34d',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={smartContractAccepted}
+                              onChange={e => setSmartContractAccepted(e.target.checked)}
+                              style={{ width: 18, height: 18, marginTop: '2px', flexShrink: 0, accentColor: '#0284c7' }}
+                            />
+                            <span>
+                              Li e aceito eletronicamente o Termo de Confissão de Dívida (com registro de CPF, IP,
+                              data/hora e hash SHA-256) e autorizo a cobrança mensal recorrente de{' '}
+                              <strong>
+                                {selectedSmartOpt.cycles}x de {fmtBrl(selectedSmartOpt.cycleGrossAmount)}
+                              </strong>
+                              .
+                            </span>
+                          </label>
+                        </div>
+
+                        <button
+                          type="submit"
+                          disabled={smartSubmitting || !smartContractAccepted}
+                          style={{
+                            width: '100%',
+                            padding: '16px 20px',
+                            borderRadius: '14px',
+                            border: 'none',
+                            background:
+                              smartSubmitting || !smartContractAccepted
+                                ? '#94a3b8'
+                                : 'linear-gradient(135deg, #0284c7 0%, #1d4ed8 100%)',
+                            color: '#fff',
+                            fontSize: '15.5px',
+                            fontWeight: 900,
+                            cursor: smartSubmitting || !smartContractAccepted ? 'not-allowed' : 'pointer',
+                            fontFamily: 'inherit',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '8px',
+                            boxShadow:
+                              smartSubmitting || !smartContractAccepted
+                                ? 'none'
+                                : '0 10px 26px rgba(2,132,199,0.32)',
+                          }}
+                        >
+                          <Zap size={18} />
+                          {smartSubmitting
+                            ? 'Processando 1ª parcela e registrando contrato…'
+                            : `Autorizar Parcela Inteligente · 1ª de ${fmtBrl(selectedSmartOpt.cycleGrossAmount)}`}
+                        </button>
+                      </form>
+                    )}
+
+                  {/* ── CONTEÚDO ABA PIX PARCELADO (4x QUINZENAIS — WHITE-LABEL) ── */}
+                  {payTab === 'PIX_PARCELADO' &&
+                    data.pixParceladoEnabled &&
+                    Array.isArray(data.pixParceladoSchedule) &&
+                    data.pixParceladoSchedule.length > 0 && (
+                      <form onSubmit={handlePixParceladoSubmit} style={{ display: 'grid', gap: '16px' }}>
+                        <div
+                          style={{
+                            padding: '14px 16px',
+                            borderRadius: '14px',
+                            background: 'linear-gradient(135deg, #ecfdf5 0%, #f0fdf4 100%)',
+                            border: '1px solid #a7f3d0',
+                            color: '#065f46',
+                            fontSize: '13px',
+                            lineHeight: 1.55,
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '7px', fontWeight: 800, marginBottom: '4px', fontSize: '13.5px' }}>
+                            <QrCode size={16} color="#059669" />
+                            Pix Parcelado em {data.pixParceladoSchedule.length}x quinzenais sem cartão
+                          </div>
+                          <div>
+                            Você paga apenas a 1ª parcela de{' '}
+                            <strong>{fmtBrl(data.pixParceladoSchedule[0]?.valor)}</strong> hoje via Pix e as
+                            demais parcelas a cada 15 dias — sem comprometer limite de cartão de crédito.
+                          </div>
+                        </div>
+
+                        {pixParcError && (
+                          <div
+                            style={{
+                              padding: '12px 14px',
+                              borderRadius: '12px',
+                              background: '#fef2f2',
+                              border: '1px solid #fecaca',
+                              color: '#991b1b',
+                              fontSize: '13px',
+                              display: 'flex',
+                              alignItems: 'flex-start',
+                              gap: '8px',
+                            }}
+                          >
+                            <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: '2px' }} />
+                            <div>{pixParcError}</div>
+                          </div>
+                        )}
+
+                        <div style={{ display: 'grid', gap: '7px' }}>
+                          {data.pixParceladoSchedule.map((item: any) => (
+                            <div
+                              key={item.numero}
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                padding: '9px 13px',
+                                borderRadius: '10px',
+                                background: item.numero === 1 ? '#ecfdf5' : '#f8fafc',
+                                border: `1px solid ${item.numero === 1 ? '#a7f3d0' : '#e2e8f0'}`,
+                                fontSize: '13px',
+                              }}
+                            >
+                              <span style={{ fontWeight: 600, color: '#334155' }}>
+                                {item.numero}ª parcela · {item.rotulo}
+                              </span>
+                              <strong style={{ color: item.numero === 1 ? '#047857' : '#0f172a' }}>
+                                {fmtBrl(item.valor)}
+                              </strong>
+                            </div>
+                          ))}
+                        </div>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px' }}>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                              Nome completo *
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              value={pixParcName}
+                              onChange={e => setPixParcName(e.target.value)}
+                              placeholder="Seu nome completo"
+                              style={{
+                                width: '100%',
+                                padding: '10px 12px',
+                                borderRadius: '10px',
+                                border: '1px solid #cbd5e1',
+                                fontSize: '13.5px',
+                                boxSizing: 'border-box',
+                                fontFamily: 'inherit',
+                              }}
+                            />
+                          </div>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                              CPF (opcional — agiliza aprovação)
+                            </label>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              value={pixParcCpf}
+                              onChange={e => setPixParcCpf(fmtCpfInput(e.target.value))}
+                              placeholder="000.000.000-00"
+                              style={{
+                                width: '100%',
+                                padding: '10px 12px',
+                                borderRadius: '10px',
+                                border: '1px solid #cbd5e1',
+                                fontSize: '13.5px',
+                                boxSizing: 'border-box',
+                                fontFamily: 'inherit',
+                              }}
+                            />
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px' }}>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                              Celular / WhatsApp
+                            </label>
+                            <input
+                              type="tel"
+                              value={pixParcPhone}
+                              onChange={e => setPixParcPhone(fmtPhoneInput(e.target.value))}
+                              placeholder="(11) 99999-9999"
+                              style={{
+                                width: '100%',
+                                padding: '10px 12px',
+                                borderRadius: '10px',
+                                border: '1px solid #cbd5e1',
+                                fontSize: '13.5px',
+                                boxSizing: 'border-box',
+                                fontFamily: 'inherit',
+                              }}
+                            />
+                          </div>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                              E-mail
+                            </label>
+                            <input
+                              type="email"
+                              value={pixParcEmail}
+                              onChange={e => setPixParcEmail(e.target.value)}
+                              placeholder="voce@email.com"
+                              style={{
+                                width: '100%',
+                                padding: '10px 12px',
+                                borderRadius: '10px',
+                                border: '1px solid #cbd5e1',
+                                fontSize: '13.5px',
+                                boxSizing: 'border-box',
+                                fontFamily: 'inherit',
+                              }}
+                            />
+                          </div>
+                        </div>
+
+                        <button
+                          type="submit"
+                          disabled={pixParcSubmitting}
+                          style={{
+                            width: '100%',
+                            padding: '16px 20px',
+                            borderRadius: '14px',
+                            border: 'none',
+                            background: pixParcSubmitting
+                              ? '#94a3b8'
+                              : 'linear-gradient(135deg, #059669 0%, #047857 100%)',
+                            color: '#fff',
+                            fontSize: '15.5px',
+                            fontWeight: 900,
+                            cursor: pixParcSubmitting ? 'not-allowed' : 'pointer',
+                            fontFamily: 'inherit',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '8px',
+                            boxShadow: pixParcSubmitting ? 'none' : '0 10px 24px rgba(5,150,105,0.28)',
+                          }}
+                        >
+                          <QrCode size={18} />
+                          {pixParcSubmitting
+                            ? 'Preparando seu Pix Parcelado…'
+                            : `Continuar com Pix Parcelado · 1ª de ${fmtBrl(data.pixParceladoSchedule[0]?.valor)}`}
+                          {!pixParcSubmitting && <ArrowRight size={17} />}
+                        </button>
+                      </form>
+                    )}
                 </>
               )}
             </section>
@@ -1717,7 +3147,88 @@ function PagarCheckoutContent() {
                   </div>
 
                   <div style={{ display: 'grid', gap: '10px', paddingTop: '14px', borderTop: '1px solid #f1f5f9', fontSize: '13.5px' }}>
-                    {payTab === 'TWO_CARDS' && data.splitPaymentEnabled ? (
+                    {payTab === 'PIX_PARCELADO' &&
+                    data.pixParceladoEnabled &&
+                    Array.isArray(data.pixParceladoSchedule) &&
+                    data.pixParceladoSchedule.length > 0 ? (
+                      <>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+                          <span style={{ color: '#047857', fontWeight: 700 }}>Entrada hoje (via Pix)</span>
+                          <span style={{ fontSize: '25px', fontWeight: 900, color: '#047857' }}>
+                            {fmtBrl(data.pixParceladoSchedule[0]?.valor)}
+                          </span>
+                        </div>
+                        <div
+                          style={{
+                            padding: '10px 12px',
+                            borderRadius: '10px',
+                            background: '#ecfdf5',
+                            border: '1px solid #a7f3d0',
+                            fontSize: '12px',
+                            color: '#065f46',
+                            lineHeight: 1.45,
+                          }}
+                        >
+                          <strong>Pix Parcelado:</strong> {data.pixParceladoSchedule.length}x quinzenais sem precisar de cartão de crédito.
+                        </div>
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'baseline',
+                            paddingTop: '10px',
+                            borderTop: '1px dashed #e2e8f0',
+                          }}
+                        >
+                          <span style={{ fontWeight: 700, color: '#475569' }}>Total no Pix Parcelado</span>
+                          <strong style={{ fontSize: '18px', fontWeight: 900, color: '#1c1d4c' }}>
+                            {fmtBrl(data.pixParceladoAmount || netAmountNum)}
+                          </strong>
+                        </div>
+                      </>
+                    ) : payTab === 'SMART_INSTALLMENT' && data.smartInstallmentEnabled && selectedSmartOpt ? (
+                      <>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+                          <span style={{ color: '#0369a1', fontWeight: 700 }}>Parcela mensal (hoje)</span>
+                          <span style={{ fontSize: '25px', fontWeight: 900, color: '#0284c7' }}>
+                            {fmtBrl(selectedSmartOpt.cycleGrossAmount)}
+                          </span>
+                        </div>
+                        <div
+                          style={{
+                            padding: '10px 12px',
+                            borderRadius: '10px',
+                            background: '#f0f9ff',
+                            border: '1px solid #bae6fd',
+                            fontSize: '12px',
+                            color: '#0c4a6e',
+                            lineHeight: 1.45,
+                          }}
+                        >
+                          <strong>Limite ocupado no cartão:</strong> apenas{' '}
+                          <strong>{fmtBrl(selectedSmartOpt.cycleGrossAmount)}/mês</strong> (não ocupa os{' '}
+                          {fmtBrl(selectedSmartOpt.grossTotalAmount)} totais).
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', fontSize: '13px' }}>
+                          <span style={{ color: '#64748b' }}>Plano selecionado</span>
+                          <strong>{selectedSmartOpt.cycles}x mensais automáticas</strong>
+                        </div>
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'baseline',
+                            paddingTop: '10px',
+                            borderTop: '1px dashed #e2e8f0',
+                          }}
+                        >
+                          <span style={{ fontWeight: 700, color: '#475569' }}>Total do contrato</span>
+                          <strong style={{ fontSize: '18px', fontWeight: 900, color: '#1c1d4c' }}>
+                            {fmtBrl(selectedSmartOpt.grossTotalAmount)}
+                          </strong>
+                        </div>
+                      </>
+                    ) : payTab === 'TWO_CARDS' && data.splitPaymentEnabled ? (
                       <>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
                           <span style={{ color: '#475569', fontWeight: 600 }}>

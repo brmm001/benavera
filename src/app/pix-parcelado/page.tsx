@@ -1,7 +1,6 @@
 'use client';
 // src/app/pix-parcelado/page.tsx
-// Painel das clínicas — Modalidade Pix Parcelado (Pagaleve via infraestrutura auxiliar WooCommerce)
-// Inicialmente desabilitada para operações reais até homologação e liberação administrativa.
+// Painel das clínicas — Modalidade Pix Parcelado (100% white-label Benavera, sem citar provedor externo)
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -12,6 +11,7 @@ import {
   MessageCircle,
   QrCode,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
@@ -154,7 +154,7 @@ export default function PixParceladoClinicPage() {
       });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setFormError(d.error || 'Não foi possível gerar a cobrança Pix Parcelado.');
+        setFormError(d.error || 'Não foi possível gerar a cobrança de Pix Parcelado.');
       } else {
         setCreatedOrder(d.order || null);
         setAmountStr('');
@@ -173,7 +173,13 @@ export default function PixParceladoClinicPage() {
     }
   }
 
-  async function handleOrderAction(orderId: string, action: 'sync' | 'cancel') {
+  async function handleOrderAction(orderId: string, action: 'sync' | 'cancel' | 'refund') {
+    if (action === 'refund') {
+      const ok = window.confirm(
+        'Confirma o estorno total deste Pix Parcelado? Esta ação será processada imediatamente na API.'
+      );
+      if (!ok) return;
+    }
     setBusyId(orderId);
     setFeedback(null);
     try {
@@ -191,7 +197,9 @@ export default function PixParceladoClinicPage() {
           text:
             action === 'sync'
               ? `Status verificado no servidor: ${PIX_PARCELADO_STATUS_META[(d.order?.status || 'PENDING') as PixParceladoStatus]?.label || d.order?.status}`
-              : 'Cobrança cancelada com sucesso.',
+              : action === 'refund'
+                ? 'Estorno processado com sucesso.'
+                : 'Cobrança cancelada com sucesso.',
         });
         await loadData();
       }
@@ -274,16 +282,16 @@ export default function PixParceladoClinicPage() {
                 }}
               >
                 {!isEnabledForClinic
-                  ? '🔒 Desabilitado para operações reais'
+                  ? '🔒 Aguardando liberação'
                   : isSandbox
-                    ? '🧪 Sandbox (Ambiente de Testes)'
-                    : '✓ Produção Ativa'}
+                    ? '🧪 Ambiente de Testes'
+                    : '✓ Ativo'}
               </span>
             )}
           </div>
           <p style={{ margin: '6px 0 0', fontSize: '13.5px', color: '#64748b' }}>
-            Ofereça parcelamento via Pix em até {config?.maxInstallments || 4}x quinzenais com a{' '}
-            <strong>Pagaleve</strong> — sem exigir cartão de crédito ou criação de conta pelo paciente.
+            Ofereça parcelamento via Pix em até {config?.maxInstallments || 4}x quinzenais sem precisar
+            de cartão de crédito — rápido, digital e sem burocracia para o paciente.
           </p>
         </div>
 
@@ -309,7 +317,7 @@ export default function PixParceladoClinicPage() {
         </button>
       </div>
 
-      {/* Banner de bloqueio inicial / homologação */}
+      {/* Banner de bloqueio inicial */}
       {!loading && !isEnabledForClinic && (
         <div
           style={{
@@ -340,11 +348,11 @@ export default function PixParceladoClinicPage() {
           </div>
           <div>
             <div style={{ fontSize: '14.5px', fontWeight: 800, color: '#1c1d4c', marginBottom: '4px' }}>
-              Modalidade Pix Parcelado (Pagaleve) aguardando liberação para operações reais
+              Modalidade Pix Parcelado aguardando liberação para sua clínica
             </div>
             <div style={{ fontSize: '13px', color: '#475569', lineHeight: 1.55 }}>
               {config?.reason ||
-                'Esta modalidade inicia desabilitada por padrão enquanto a infraestrutura auxiliar e a homologação comercial com a Pagaleve são concluídas.'}
+                'Esta modalidade está em ativação controlada. Solicite a liberação ao suporte Benavera para começar a emitir links.'}
             </div>
           </div>
         </div>
@@ -457,7 +465,7 @@ export default function PixParceladoClinicPage() {
             Gerar cobrança Pix Parcelado
           </h2>
           <p style={{ margin: '0 0 16px', fontSize: '12.5px', color: '#64748b' }}>
-            Informe o valor exato do tratamento para gerar um link individual Pagaleve sem conta.
+            Informe o valor do tratamento para gerar um link exclusivo de pagamento via Pix Parcelado.
           </p>
 
           {formError && (
@@ -577,7 +585,7 @@ export default function PixParceladoClinicPage() {
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
               <div>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                  CPF (opcional — agiliza checkout)
+                  CPF (recomendado — agiliza aprovação)
                 </label>
                 <input
                   type="text"
@@ -600,7 +608,7 @@ export default function PixParceladoClinicPage() {
 
               <div>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                  Referência interna da clínica (opcional)
+                  Referência interna (opcional)
                 </label>
                 <input
                   type="text"
@@ -637,7 +645,7 @@ export default function PixParceladoClinicPage() {
             >
               <ShieldCheck size={15} color="#4040ca" style={{ flexShrink: 0 }} />
               <span>
-                <strong>LGPD:</strong> nenhum dado clínico ou prontuário é enviado ao WooCommerce ou à Pagaleve.
+                <strong>LGPD:</strong> nenhum dado clínico ou prontuário é transmitido no link de pagamento.
               </span>
             </div>
 
@@ -648,9 +656,10 @@ export default function PixParceladoClinicPage() {
                 padding: '13px 18px',
                 borderRadius: '12px',
                 border: 'none',
-                background: !isEnabledForClinic || creating
-                  ? '#94a3b8'
-                  : 'linear-gradient(135deg, #059669 0%, #4040ca 100%)',
+                background:
+                  !isEnabledForClinic || creating
+                    ? '#94a3b8'
+                    : 'linear-gradient(135deg, #059669 0%, #4040ca 100%)',
                 color: '#fff',
                 fontSize: '14.5px',
                 fontWeight: 800,
@@ -659,11 +668,11 @@ export default function PixParceladoClinicPage() {
               }}
             >
               {creating
-                ? 'Gerando pedido seguro…'
+                ? 'Gerando link seguro…'
                 : !isEnabledForClinic
                   ? 'Aguardando liberação administrativa'
                   : isSandbox
-                    ? 'Gerar link Pix Parcelado (Sandbox)'
+                    ? 'Gerar link Pix Parcelado (Testes)'
                     : 'Gerar link Pix Parcelado'}
             </button>
           </div>
@@ -680,7 +689,7 @@ export default function PixParceladoClinicPage() {
             }}
           >
             <div style={{ fontSize: '12px', fontWeight: 800, color: '#4040ca', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: '8px' }}>
-              Prévia do parcelamento Pagaleve
+              Prévia do Pix Parcelado
             </div>
             {installmentsSchedule.length > 0 ? (
               <div style={{ display: 'grid', gap: '8px' }}>
@@ -717,7 +726,7 @@ export default function PixParceladoClinicPage() {
             )}
           </div>
 
-          {createdOrder && createdOrder.payment_url && (
+          {createdOrder && createdOrder.public_url && (
             <div
               style={{
                 background: '#ecfdf5',
@@ -727,7 +736,7 @@ export default function PixParceladoClinicPage() {
               }}
             >
               <div style={{ fontSize: '13.5px', fontWeight: 800, color: '#065f46', marginBottom: '6px' }}>
-                ✓ Link de pagamento gerado ({createdOrder.operation_code})
+                ✓ Link de Pix Parcelado gerado ({createdOrder.operation_code})
               </div>
               <div
                 style={{
@@ -742,12 +751,12 @@ export default function PixParceladoClinicPage() {
                   marginBottom: '12px',
                 }}
               >
-                {createdOrder.payment_url}
+                {createdOrder.public_url}
               </div>
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 <button
                   type="button"
-                  onClick={() => handleCopy('created', createdOrder.payment_url!)}
+                  onClick={() => handleCopy('created', createdOrder.public_url)}
                   style={{
                     padding: '9px 14px',
                     borderRadius: '10px',
@@ -788,7 +797,7 @@ export default function PixParceladoClinicPage() {
                   </a>
                 )}
                 <a
-                  href={createdOrder.payment_url}
+                  href={createdOrder.public_url}
                   target="_blank"
                   rel="noopener noreferrer"
                   style={{
@@ -805,7 +814,7 @@ export default function PixParceladoClinicPage() {
                     gap: '6px',
                   }}
                 >
-                  <ExternalLink size={14} /> Abrir checkout
+                  <ExternalLink size={14} /> Abrir página
                 </a>
               </div>
             </div>
@@ -878,6 +887,7 @@ export default function PixParceladoClinicPage() {
           <div style={{ display: 'grid' }}>
             {filteredOrders.map(order => {
               const meta = PIX_PARCELADO_STATUS_META[order.status] || PIX_PARCELADO_STATUS_META.PENDING;
+              const shareUrl = order.public_url || order.payment_url;
               return (
                 <div
                   key={order.id}
@@ -924,13 +934,12 @@ export default function PixParceladoClinicPage() {
                       </span>
                       {order.environment !== 'production' && (
                         <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#4338ca', background: '#eef2ff', padding: '2px 7px', borderRadius: '99px' }}>
-                          SANDBOX
+                          TESTES
                         </span>
                       )}
                     </div>
                     <div style={{ fontSize: '12px', color: '#64748b', display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
                       <span>Criado: {fmtDateTime(order.created_at)}</span>
-                      {order.woo_order_id && <span>Pedido Woo #{order.woo_order_id}</span>}
                       {order.internal_reference && <span>Ref.: {order.internal_reference}</span>}
                       {order.verified_on_server && (
                         <span style={{ color: '#047857', fontWeight: 700 }}>✓ Confirmado no servidor</span>
@@ -948,11 +957,11 @@ export default function PixParceladoClinicPage() {
                       </div>
                     </div>
 
-                    {order.payment_url && order.status === 'PENDING' && (
+                    {shareUrl && order.status === 'PENDING' && (
                       <>
                         <button
                           type="button"
-                          onClick={() => handleCopy(order.id, order.payment_url!)}
+                          onClick={() => handleCopy(order.id, shareUrl)}
                           style={{
                             padding: '7px 11px',
                             borderRadius: '8px',
@@ -1016,6 +1025,30 @@ export default function PixParceladoClinicPage() {
                     >
                       <RefreshCw size={13} /> {busyId === order.id ? 'Verificando…' : 'Sincronizar'}
                     </button>
+
+                    {order.status === 'PAID' && order.integration_mode === 'direct_api' && (
+                      <button
+                        type="button"
+                        disabled={busyId === order.id}
+                        onClick={() => handleOrderAction(order.id, 'refund')}
+                        style={{
+                          padding: '7px 10px',
+                          borderRadius: '8px',
+                          border: '1px solid #fdba74',
+                          background: '#fff7ed',
+                          color: '#9a3412',
+                          fontSize: '12px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          fontFamily: 'inherit',
+                        }}
+                      >
+                        <RotateCcw size={13} /> Estornar
+                      </button>
+                    )}
 
                     {order.status === 'PENDING' && (
                       <button

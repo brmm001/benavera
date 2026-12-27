@@ -1,25 +1,32 @@
 // src/lib/pix-parcelado/service.ts
-// Serviço de domínio Pix Parcelado (Pagaleve via WooCommerce auxiliar)
-// Regras de segurança:
-// - Desabilitado por padrão para operações reais até homologação e autorização explícita.
+// Serviço de domínio Pix Parcelado — suporta API Direta (padrão) e WooCommerce auxiliar (opcional).
+// Regras de segurança e white-label:
+// - Experiência 100% white-label ("Pix Parcelado") para clínicas e pacientes (sem citar nome de provedor).
 // - Isolamento multi-tenant rigoroso por clinic_id.
-// - Idempotência na criação de pedidos e no processamento de webhooks.
-// - Confirmação obrigatória no servidor WooCommerce antes de marcar qualquer pagamento como PAID.
-// - LGPD: dados clínicos sensíveis nunca são enviados ao WooCommerce/Pagaleve; sem PII em logs.
+// - Idempotência na criação de pedidos, captura e webhooks.
+// - Reconfirmação obrigatória no servidor antes de marcar qualquer pagamento como PAID.
+// - LGPD: dados clínicos sensíveis nunca são enviados à API externa; sem PII em logs.
 
 import { createHash, randomBytes } from 'node:crypto';
 import { sql } from '@/lib/benavera-db';
 import { createNotification } from '@/lib/application-service';
 import type { SessionPayload } from '@/lib/auth';
+import { getBaseUrl } from '@/lib/email-engine';
 import {
+  buildPixParceladoPublicPayUrl,
+  buildPixParceladoReturnUrl,
   buildPixParceladoWhatsAppUrl,
   buildSanitizedExternalServiceLabel,
+  calculateBiweeklyInstallmentsPreview,
+  isValidPixParceladoCode,
   mapWooOrderStatusToPixParcelado,
   maskCpfForStorage,
   normalizeIdempotencyKey,
   onlyDigits,
   roundBrl,
+  toCents,
   type PixParceladoEnvironment,
+  type PixParceladoIntegrationMode,
   type PixParceladoOrderDTO,
   type PixParceladoSettingsDTO,
   type PixParceladoStatus,
@@ -29,6 +36,19 @@ import {
   buildPagaleveSplitBlueprint,
   evaluatePagaleveSplitReadiness,
 } from './split-architecture';
+import {
+  PagaleveApiError,
+  createPagaleveCheckout,
+  createPagalevePaymentCapture,
+  getPagaleveApiConfig,
+  getPagaleveCheckout,
+  getPagalevePayment,
+  isPagaleveApiConfigured,
+  isPagaleveWebhookSecretConfigured,
+  mapPagaleveStateToPixParcelado,
+  refundPagalevePayment,
+  verifyPagaleveWebhookToken,
+} from './pagaleve-api-client';
 import {
   WooCommerceApiError,
   cancelWooOrder,
@@ -50,6 +70,7 @@ export async function ensurePixParceladoSchema(): Promise<void> {
       CREATE TABLE IF NOT EXISTS pix_parcelado_settings (
         id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
         enabled_global BOOLEAN NOT NULL DEFAULT FALSE,
+        integration_mode VARCHAR(20) NOT NULL DEFAULT 'direct_api',
         environment VARCHAR(20) NOT NULL DEFAULT 'sandbox',
         allow_real_transactions BOOLEAN NOT NULL DEFAULT FALSE,
         woo_base_url TEXT NOT NULL DEFAULT 'https://pagamentos.benavera.com.br',
@@ -66,6 +87,10 @@ export async function ensurePixParceladoSchema(): Promise<void> {
         updated_by UUID NULL,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
+    `;
+    await sql`
+      ALTER TABLE pix_parcelado_settings
+        ADD COLUMN IF NOT EXISTS integration_mode VARCHAR(20) NOT NULL DEFAULT 'direct_api'
     `;
     await sql`
       INSERT INTO pix_parcelado_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING
@@ -94,6 +119,7 @@ export async function ensurePixParceladoSchema(): Promise<void> {
         amount NUMERIC(12,2) NOT NULL,
         currency VARCHAR(3) NOT NULL DEFAULT 'BRL',
         installments_plan SMALLINT NOT NULL DEFAULT 4,
+        integration_mode VARCHAR(20) NOT NULL DEFAULT 'direct_api',
         environment VARCHAR(20) NOT NULL DEFAULT 'sandbox',
         woo_order_id BIGINT NULL UNIQUE,
         woo_order_key VARCHAR(120) NULL,
@@ -104,9 +130,12 @@ export async function ensurePixParceladoSchema(): Promise<void> {
         status VARCHAR(30) NOT NULL DEFAULT 'PENDING',
         verified_on_server BOOLEAN NOT NULL DEFAULT FALSE,
         verified_at TIMESTAMPTZ NULL,
+        checkout_expires_at TIMESTAMPTZ NULL,
+        capture_attempted_at TIMESTAMPTZ NULL,
         paid_at TIMESTAMPTZ NULL,
         cancelled_at TIMESTAMPTZ NULL,
         refunded_at TIMESTAMPTZ NULL,
+        refund_id VARCHAR(120) NULL,
         split_mode VARCHAR(40) NOT NULL DEFAULT 'NONE_PENDING_APPROVAL',
         split_plan_preview JSONB NULL,
         last_webhook_delivery_id VARCHAR(120) NULL,
@@ -116,12 +145,24 @@ export async function ensurePixParceladoSchema(): Promise<void> {
       )
     `;
     await sql`
+      ALTER TABLE pix_parcelado_orders
+        ADD COLUMN IF NOT EXISTS integration_mode VARCHAR(20) NOT NULL DEFAULT 'direct_api',
+        ADD COLUMN IF NOT EXISTS checkout_expires_at TIMESTAMPTZ NULL,
+        ADD COLUMN IF NOT EXISTS capture_attempted_at TIMESTAMPTZ NULL,
+        ADD COLUMN IF NOT EXISTS refund_id VARCHAR(120) NULL
+    `;
+    await sql`
       CREATE INDEX IF NOT EXISTS idx_pix_parcelado_orders_clinic_created
         ON pix_parcelado_orders (clinic_id, created_at DESC)
     `;
     await sql`
       CREATE INDEX IF NOT EXISTS idx_pix_parcelado_orders_status
         ON pix_parcelado_orders (status, created_at DESC)
+    `;
+    await sql`
+      CREATE INDEX IF NOT EXISTS idx_pix_parcelado_orders_checkout_id
+        ON pix_parcelado_orders (pagaleve_checkout_id)
+        WHERE pagaleve_checkout_id IS NOT NULL
     `;
     await sql`
       CREATE TABLE IF NOT EXISTS pix_parcelado_webhook_events (
@@ -142,9 +183,24 @@ export async function ensurePixParceladoSchema(): Promise<void> {
   }
 }
 
+function getSiteOrigin(): string {
+  try {
+    const raw = getBaseUrl();
+    if (raw && raw.startsWith('http')) return raw.replace(/\/+$/, '');
+  } catch {
+    // fallback
+  }
+  return String(process.env.NEXT_PUBLIC_SITE_URL || 'https://www.benavera.com.br')
+    .trim()
+    .replace(/\/+$/, '');
+}
+
 function mapSettingsRow(row: any): PixParceladoSettingsDTO {
+  const mode: PixParceladoIntegrationMode =
+    row?.integration_mode === 'woocommerce' ? 'woocommerce' : 'direct_api';
   return {
     enabled_global: Boolean(row?.enabled_global),
+    integration_mode: mode,
     environment: row?.environment === 'production' ? 'production' : 'sandbox',
     allow_real_transactions: Boolean(row?.allow_real_transactions),
     woo_base_url: String(
@@ -168,12 +224,20 @@ function mapSettingsRow(row: any): PixParceladoSettingsDTO {
 }
 
 function mapOrderRow(row: any): PixParceladoOrderDTO {
+  const operationCode = String(row.operation_code);
   const paymentUrl = row.payment_url ? String(row.payment_url) : null;
   const amount = Number(row.amount || 0);
   const env: PixParceladoEnvironment = row.environment === 'production' ? 'production' : 'sandbox';
+  const mode: PixParceladoIntegrationMode =
+    row.integration_mode === 'woocommerce' ? 'woocommerce' : 'direct_api';
+  const publicUrl =
+    mode === 'direct_api'
+      ? buildPixParceladoPublicPayUrl(operationCode, getSiteOrigin())
+      : paymentUrl || buildPixParceladoPublicPayUrl(operationCode, getSiteOrigin());
+
   return {
     id: String(row.id),
-    operation_code: String(row.operation_code),
+    operation_code: operationCode,
     clinic_id: String(row.clinic_id),
     clinic_nome: row.clinic_nome ? String(row.clinic_nome) : null,
     patient_id: row.patient_id ? String(row.patient_id) : null,
@@ -186,29 +250,31 @@ function mapOrderRow(row: any): PixParceladoOrderDTO {
     amount,
     currency: String(row.currency || 'BRL'),
     installments_plan: Number(row.installments_plan || 4),
+    integration_mode: mode,
     environment: env,
     woo_order_id: row.woo_order_id ? Number(row.woo_order_id) : null,
     woo_order_status: row.woo_order_status ? String(row.woo_order_status) : null,
     pagaleve_checkout_id: row.pagaleve_checkout_id ? String(row.pagaleve_checkout_id) : null,
     pagaleve_payment_id: row.pagaleve_payment_id ? String(row.pagaleve_payment_id) : null,
+    public_url: publicUrl,
     payment_url: paymentUrl,
-    whatsapp_url: paymentUrl
-      ? buildPixParceladoWhatsAppUrl({
-          phone: row.patient_phone ? String(row.patient_phone) : null,
-          patientName: String(row.patient_name || ''),
-          clinicName: row.clinic_nome ? String(row.clinic_nome) : null,
-          amount,
-          installments: Number(row.installments_plan || 4),
-          paymentUrl,
-          isSandbox: env !== 'production',
-        })
-      : null,
+    whatsapp_url: buildPixParceladoWhatsAppUrl({
+      phone: row.patient_phone ? String(row.patient_phone) : null,
+      patientName: String(row.patient_name || ''),
+      clinicName: row.clinic_nome ? String(row.clinic_nome) : null,
+      amount,
+      installments: Number(row.installments_plan || 4),
+      paymentUrl: publicUrl,
+      isSandbox: env !== 'production',
+    }),
     status: (row.status || 'PENDING') as PixParceladoStatus,
     verified_on_server: Boolean(row.verified_on_server),
     verified_at: row.verified_at ? String(row.verified_at) : null,
+    checkout_expires_at: row.checkout_expires_at ? String(row.checkout_expires_at) : null,
     paid_at: row.paid_at ? String(row.paid_at) : null,
     cancelled_at: row.cancelled_at ? String(row.cancelled_at) : null,
     refunded_at: row.refunded_at ? String(row.refunded_at) : null,
+    refund_id: row.refund_id ? String(row.refund_id) : null,
     split_mode: String(row.split_mode || 'NONE_PENDING_APPROVAL'),
     created_at: String(row.created_at),
     updated_at: String(row.updated_at),
@@ -233,8 +299,19 @@ export async function updatePixParceladoSettings(
   const splitEnvAllowed =
     String(process.env.PAGALEVE_MARKETPLACE_SPLIT_AUTHORIZED || '').trim().toLowerCase() === 'true';
 
+  const requestedMode: PixParceladoIntegrationMode =
+    input.integration_mode === 'woocommerce'
+      ? 'woocommerce'
+      : input.integration_mode === 'direct_api'
+        ? 'direct_api'
+        : current.integration_mode;
+
   const requestedEnv: PixParceladoEnvironment =
-    input.environment === 'production' ? 'production' : input.environment === 'sandbox' ? 'sandbox' : current.environment;
+    input.environment === 'production'
+      ? 'production'
+      : input.environment === 'sandbox'
+        ? 'sandbox'
+        : current.environment;
   const requestedAllowReal =
     input.allow_real_transactions !== undefined
       ? Boolean(input.allow_real_transactions)
@@ -242,7 +319,7 @@ export async function updatePixParceladoSettings(
 
   if ((requestedEnv === 'production' || requestedAllowReal) && !productionEnvAllowed) {
     throw new Error(
-      'Transações reais em produção estão bloqueadas por trava de segurança. Defina PIX_PARCELADO_ALLOW_PRODUCTION=true nas variáveis de ambiente somente após concluir homologação Sandbox e autorização comercial.'
+      'Transações reais em produção estão bloqueadas por trava de segurança. Defina PIX_PARCELADO_ALLOW_PRODUCTION=true nas variáveis de ambiente somente após homologação.'
     );
   }
 
@@ -253,7 +330,7 @@ export async function updatePixParceladoSettings(
 
   if (requestedSplitEnabled && !splitEnvAllowed) {
     throw new Error(
-      'Split oficial da Pagaleve permanece bloqueado até autorização formal (PAGALEVE_MARKETPLACE_SPLIT_AUTHORIZED=true).'
+      'Split oficial permanece bloqueado até autorização formal (PAGALEVE_MARKETPLACE_SPLIT_AUTHORIZED=true).'
     );
   }
 
@@ -294,6 +371,7 @@ export async function updatePixParceladoSettings(
     UPDATE pix_parcelado_settings
     SET
       enabled_global = ${enabledGlobal},
+      integration_mode = ${requestedMode},
       environment = ${requestedEnv},
       allow_real_transactions = ${requestedAllowReal},
       woo_base_url = ${wooBaseUrl},
@@ -318,12 +396,29 @@ export async function updatePixParceladoSettings(
   return mapSettingsRow(updated[0]);
 }
 
+export function isProviderReadyForMode(settings: PixParceladoSettingsDTO): {
+  apiReady: boolean;
+  webhookReady: boolean;
+} {
+  if (settings.integration_mode === 'direct_api') {
+    return {
+      apiReady: isPagaleveApiConfigured(settings.environment),
+      webhookReady: isPagaleveWebhookSecretConfigured(),
+    };
+  }
+  return {
+    apiReady: isWooPagaleveConfigured(settings.woo_base_url),
+    webhookReady: isWooWebhookSecretConfigured(),
+  };
+}
+
 export async function getClinicPixParceladoEligibility(clinicId: string): Promise<{
   available: boolean;
   clinicEnabled: boolean;
   globalEnabled: boolean;
-  wooConfigured: boolean;
+  providerConfigured: boolean;
   webhookConfigured: boolean;
+  integrationMode: PixParceladoIntegrationMode;
   environment: PixParceladoEnvironment;
   allowRealTransactions: boolean;
   reason: string;
@@ -366,43 +461,44 @@ export async function getClinicPixParceladoEligibility(clinicId: string): Promis
       }
     : null;
 
-  const wooConfigured = isWooPagaleveConfigured(settings.woo_base_url);
-  const webhookConfigured = isWooWebhookSecretConfigured();
+  const { apiReady, webhookReady } = isProviderReadyForMode(settings);
   const productionEnvAllowed =
     String(process.env.PIX_PARCELADO_ALLOW_PRODUCTION || '').trim().toLowerCase() === 'true';
 
-  let reason = 'Pronto para gerar cobranças em ambiente de testes (Sandbox).';
+  // Mensagens 100% white-label para clínicas (sem citar nome de provedor externo)
+  let reason = 'Pronto para gerar links de Pix Parcelado em ambiente de testes.';
   let available = true;
 
   if (!settings.enabled_global) {
     available = false;
     reason =
-      'Modalidade Pix Parcelado (Pagaleve) temporariamente desabilitada para operações reais até conclusão da homologação e liberação administrativa.';
+      'A modalidade Pix Parcelado está aguardando liberação administrativa para a sua conta.';
   } else if (!clinic || !clinic.pix_parcelado_enabled) {
     available = false;
     reason =
-      'Esta clínica ainda não foi habilitada para gerar links de Pix Parcelado. Solicite liberação ao time Benavera.';
-  } else if (!wooConfigured) {
+      'Sua clínica ainda não foi habilitada para gerar cobranças em Pix Parcelado. Solicite liberação ao suporte Benavera.';
+  } else if (!apiReady) {
     available = false;
     reason =
-      'Infraestrutura auxiliar WooCommerce + Pagaleve aguardando credenciais REST no ambiente do servidor.';
+      'A integração de Pix Parcelado está aguardando ativação técnica das credenciais no servidor.';
   } else if (
     settings.environment === 'production' &&
     (!settings.allow_real_transactions || !productionEnvAllowed)
   ) {
     available = false;
     reason =
-      'Operações reais de produção permanecem bloqueadas aguardando autorização explícita da Benavera.';
+      'As operações reais de Pix Parcelado permanecem bloqueadas aguardando autorização final da administração.';
   } else if (settings.environment === 'production') {
-    reason = 'Modalidade Pix Parcelado (Pagaleve) ativa em produção.';
+    reason = 'Modalidade Pix Parcelado ativa.';
   }
 
   return {
     available,
     clinicEnabled: Boolean(clinic?.pix_parcelado_enabled),
     globalEnabled: settings.enabled_global,
-    wooConfigured,
-    webhookConfigured,
+    providerConfigured: apiReady,
+    webhookConfigured: webhookReady,
+    integrationMode: settings.integration_mode,
     environment: settings.environment,
     allowRealTransactions: settings.allow_real_transactions && productionEnvAllowed,
     reason,
@@ -416,8 +512,17 @@ function generateOperationCode(): string {
   return `PIXPG-${suffix}`;
 }
 
+function buildDirectWebhookUrl(): string {
+  const origin = getSiteOrigin();
+  const secret = String(process.env.PAGALEVE_WEBHOOK_SECRET || '').trim();
+  if (secret.length >= 16) {
+    return `${origin}/api/webhooks/pagaleve/${encodeURIComponent(secret)}`;
+  }
+  return `${origin}/api/webhooks/pagaleve`;
+}
+
 export async function createPixParceladoOrder(params: {
-  session: SessionPayload;
+  session?: SessionPayload | null;
   clinicId: string;
   idempotencyKey?: string | null;
   patientId?: string | null;
@@ -428,6 +533,7 @@ export async function createPixParceladoOrder(params: {
   internalReference?: string | null;
   amount: number;
   installmentsPlan?: number;
+  linkedCardLinkCode?: string | null;
 }): Promise<{ order: PixParceladoOrderDTO; idempotentReplay: boolean }> {
   await ensurePixParceladoSchema();
 
@@ -451,14 +557,19 @@ export async function createPixParceladoOrder(params: {
 
   const installmentsPlan = Math.max(
     1,
-    Math.min(settings.max_installments, Math.round(Number(params.installmentsPlan || settings.max_installments)))
+    Math.min(
+      settings.max_installments,
+      Math.round(Number(params.installmentsPlan || settings.max_installments))
+    )
   );
 
-  // Idempotência: evita criação de pedidos duplicados em cliques repetidos ou retentativas de rede
+  // Idempotência: evita criação duplicada em cliques repetidos ou retentativas
   const normalizedKey =
     normalizeIdempotencyKey(params.idempotencyKey) ||
     `auto_${params.clinicId}_${createHash('sha256')
-      .update(`${params.clinicId}|${patientName}|${amount.toFixed(2)}|${Date.now()}|${randomBytes(8).toString('hex')}`)
+      .update(
+        `${params.clinicId}|${patientName}|${amount.toFixed(2)}|${Date.now()}|${randomBytes(8).toString('hex')}`
+      )
       .digest('hex')
       .slice(0, 32)}`;
 
@@ -475,7 +586,7 @@ export async function createPixParceladoOrder(params: {
   }
 
   const operationCode = generateOperationCode();
-  // LGPD Art. 11: envia apenas rótulo comercial genérico ao WooCommerce/Pagaleve
+  // LGPD Art. 11: envia apenas rótulo comercial genérico — nunca dados clínicos
   const serviceLabel = buildSanitizedExternalServiceLabel(operationCode);
   const internalRef = String(params.internalReference || '').trim().slice(0, 180) || null;
   const cpfDigits = onlyDigits(params.patientCpf);
@@ -483,7 +594,7 @@ export async function createPixParceladoOrder(params: {
   const cleanEmail = String(params.patientEmail || '').trim().toLowerCase().slice(0, 160) || null;
   const cleanPhone = onlyDigits(params.patientPhone).slice(0, 20) || null;
 
-  // Blueprint arquitetural de split (NUNCA executado nem simulado antes de aprovação Pagaleve)
+  // Blueprint arquitetural de split (NUNCA executado nem simulado antes de aprovação formal)
   const splitBlueprint = buildPagaleveSplitBlueprint({
     amountBrl: amount,
     settings,
@@ -492,38 +603,75 @@ export async function createPixParceladoOrder(params: {
     clinicCustomFeePercent: clinic.pagaleve_benavera_fee_percent,
   });
 
-  // Cria pedido dinâmico no WooCommerce com o valor real informado pela clínica
-  const wooOrder = await createDynamicWooOrder({
-    operationCode,
-    clinicId: params.clinicId,
-    patientId: params.patientId || null,
-    patientName,
-    patientEmail: cleanEmail,
-    patientPhone: cleanPhone,
-    patientCpfDigits: cpfDigits.length === 11 ? cpfDigits : null,
-    serviceLabel,
-    amountBrl: amount,
-    paymentMethod: settings.default_payment_method,
-    environment: settings.environment,
-    baseUrlOverride: settings.woo_base_url,
-  });
+  let wooOrderId: number | null = null;
+  let wooOrderKey: string | null = null;
+  let wooOrderStatus: string | null = null;
+  let checkoutId: string | null = null;
+  let paymentUrl: string | null = null;
+  let checkoutExpiresAt: string | null = null;
+  let initialStatus: PixParceladoStatus = 'PENDING';
 
-  const initialStatus = mapWooOrderStatusToPixParcelado(wooOrder.wooOrderStatus);
+  if (settings.integration_mode === 'direct_api') {
+    const origin = getSiteOrigin();
+    const created = await createPagaleveCheckout({
+      environment: settings.environment,
+      operationCode,
+      idempotencyKey: normalizedKey,
+      amountBrl: amount,
+      serviceLabel,
+      approveUrl: buildPixParceladoReturnUrl(operationCode, 'approved', origin),
+      cancelUrl: buildPixParceladoReturnUrl(operationCode, 'cancelled', origin),
+      webhookUrl: buildDirectWebhookUrl(),
+      patientName,
+      patientEmail: cleanEmail,
+      patientPhone: cleanPhone,
+      patientCpfDigits: cpfDigits.length === 11 ? cpfDigits : null,
+    });
+    checkoutId = created.checkoutId;
+    paymentUrl = created.checkoutUrl;
+    checkoutExpiresAt = created.expirationDate;
+    initialStatus = mapPagaleveStateToPixParcelado(created.state);
+  } else {
+    const wooOrder = await createDynamicWooOrder({
+      operationCode,
+      clinicId: params.clinicId,
+      patientId: params.patientId || null,
+      patientName,
+      patientEmail: cleanEmail,
+      patientPhone: cleanPhone,
+      patientCpfDigits: cpfDigits.length === 11 ? cpfDigits : null,
+      serviceLabel,
+      amountBrl: amount,
+      paymentMethod: settings.default_payment_method,
+      environment: settings.environment,
+      baseUrlOverride: settings.woo_base_url,
+    });
+    wooOrderId = wooOrder.wooOrderId;
+    wooOrderKey = wooOrder.wooOrderKey;
+    wooOrderStatus = wooOrder.wooOrderStatus;
+    paymentUrl = wooOrder.paymentUrl;
+    initialStatus = mapWooOrderStatusToPixParcelado(wooOrder.wooOrderStatus);
+  }
 
   const inserted = await sql`
     INSERT INTO pix_parcelado_orders (
       operation_code, idempotency_key, clinic_id, created_by_user_id, patient_id,
       patient_name, patient_cpf_masked, patient_email, patient_phone,
       service_label, internal_reference, amount, currency, installments_plan,
-      environment, woo_order_id, woo_order_key, woo_order_status, payment_url,
-      status, verified_on_server, split_mode, split_plan_preview, metadata
+      integration_mode, environment, woo_order_id, woo_order_key, woo_order_status,
+      pagaleve_checkout_id, payment_url, status, verified_on_server,
+      checkout_expires_at, split_mode, split_plan_preview, metadata
     ) VALUES (
-      ${operationCode}, ${normalizedKey}, ${params.clinicId}, ${params.session.userId || null}, ${params.patientId || null},
+      ${operationCode}, ${normalizedKey}, ${params.clinicId}, ${params.session?.userId || null}, ${params.patientId || null},
       ${patientName}, ${cpfMasked}, ${cleanEmail}, ${cleanPhone},
       ${serviceLabel}, ${internalRef}, ${amount}, 'BRL', ${installmentsPlan},
-      ${settings.environment}, ${wooOrder.wooOrderId}, ${wooOrder.wooOrderKey}, ${wooOrder.wooOrderStatus}, ${wooOrder.paymentUrl},
-      ${initialStatus}, FALSE, ${splitBlueprint.mode}, ${JSON.stringify(splitBlueprint)}::jsonb,
-      ${JSON.stringify({ wooBaseUrl: settings.woo_base_url, paymentMethod: settings.default_payment_method })}::jsonb
+      ${settings.integration_mode}, ${settings.environment}, ${wooOrderId}, ${wooOrderKey}, ${wooOrderStatus},
+      ${checkoutId}, ${paymentUrl}, ${initialStatus}, FALSE,
+      ${checkoutExpiresAt}, ${splitBlueprint.mode}, ${JSON.stringify(splitBlueprint)}::jsonb,
+      ${JSON.stringify({
+        integrationMode: settings.integration_mode,
+        linkedCardLinkCode: params.linkedCardLinkCode || null,
+      })}::jsonb
     )
     RETURNING *
   `;
@@ -532,9 +680,47 @@ export async function createPixParceladoOrder(params: {
   return { order: mapOrderRow(row), idempotentReplay: false };
 }
 
+async function notifyClinicPaymentConfirmed(order: {
+  clinic_id: string;
+  created_by_user_id: string | null;
+  operation_code: string;
+  amount: number;
+}): Promise<void> {
+  try {
+    const recipients = await sql`
+      SELECT id FROM users
+      WHERE clinic_id = ${order.clinic_id}
+        AND ativo = TRUE
+        AND role IN ('CLINIC_ADMIN', 'CLINIC_FINANCIAL')
+      LIMIT 10
+    `;
+    const userIds = new Set<string>(recipients.map((r: any) => String(r.id)));
+    if (order.created_by_user_id) {
+      userIds.add(String(order.created_by_user_id));
+    }
+    await Promise.all(
+      Array.from(userIds).map(uid =>
+        createNotification({
+          userId: uid,
+          clinicId: order.clinic_id,
+          tipo: 'PAGAMENTO_CONFIRMADO',
+          titulo: 'Pix Parcelado confirmado',
+          mensagem: `Operação ${order.operation_code} no valor de R$ ${Number(order.amount).toFixed(2).replace('.', ',')} confirmada no servidor.`,
+          link: '/pix-parcelado',
+        }).catch(() => {})
+      )
+    );
+  } catch {
+    // Falha de notificação nunca bloqueia a confirmação financeira
+  }
+}
+
 /**
- * Sincroniza o status de um pedido consultando diretamente o servidor WooCommerce.
- * Só marca como PAID após confirmação autoritativa de status, moeda e valor no servidor.
+ * Sincroniza o status de um pedido diretamente no servidor da API (ou WooCommerce no modo legado).
+ * No modo API Direta:
+ * 1. Consulta GET /v1/checkouts/{id} para verificar estado autoritativo no servidor.
+ * 2. Se AUTHORIZED e valor conferido, executa captura idempotente POST /v1/payments (intent: CAPTURE).
+ * 3. Se já houver payment_id, consulta GET /v1/payments/{id} para detectar reembolsos externos.
  */
 export async function syncPixParceladoOrderById(
   orderId: string,
@@ -562,6 +748,132 @@ export async function syncPixParceladoOrderById(
   if (!current) {
     throw new Error('Operação de Pix Parcelado não encontrada.');
   }
+
+  const mode: PixParceladoIntegrationMode =
+    current.integration_mode === 'woocommerce' ? 'woocommerce' : 'direct_api';
+  const env: PixParceladoEnvironment = current.environment === 'production' ? 'production' : 'sandbox';
+  const previousStatus = String(current.status);
+
+  // ── FLUXO API DIRETA ───────────────────────────────────────────────────────
+  if (mode === 'direct_api') {
+    if (!current.pagaleve_checkout_id) {
+      return { order: mapOrderRow(current), changed: false };
+    }
+
+    const checkoutId = String(current.pagaleve_checkout_id);
+    const checkout = await getPagaleveCheckout(checkoutId, env);
+
+    let paymentId: string | null =
+      (checkout.payment?.id ? String(checkout.payment.id) : null) ||
+      (current.pagaleve_payment_id ? String(current.pagaleve_payment_id) : null);
+    let paymentState: string | null = checkout.payment?.state
+      ? String(checkout.payment.state)
+      : null;
+    let captureAttempted = Boolean(current.capture_attempted_at);
+
+    // Verifica integridade de valor antes de capturar ou aprovar
+    const expectedCents = toCents(Number(current.amount || 0));
+    const remoteCents =
+      checkout.order?.amount !== undefined ? Math.round(Number(checkout.order.amount)) : expectedCents;
+    const amountMatches = Math.abs(remoteCents - expectedCents) <= 5;
+
+    let nextStatus = mapPagaleveStateToPixParcelado(checkout.state, paymentState);
+    let serverVerified = true;
+
+    // Quando o cliente paga a 1ª parcela, checkout vai para AUTHORIZED -> dispara captura automática
+    if (String(checkout.state || '').toUpperCase() === 'AUTHORIZED' && amountMatches && !paymentId) {
+      captureAttempted = true;
+      const captured = await createPagalevePaymentCapture({
+        environment: env,
+        checkoutId,
+        amountBrl: Number(current.amount),
+        operationCode: String(current.operation_code),
+        idempotencyKey: `capture_${current.operation_code}`,
+      });
+      paymentId = String(captured.id || '').trim() || paymentId;
+      paymentState = String(captured.state || '');
+      nextStatus = mapPagaleveStateToPixParcelado(checkout.state, paymentState);
+    } else if (paymentId && (previousStatus === 'PAID' || nextStatus === 'PAID')) {
+      // Se já existe pagamento, consulta status para detectar reembolso ou atualização
+      try {
+        const pay = await getPagalevePayment(paymentId, env);
+        paymentState = String(pay.state || paymentState || '');
+        nextStatus = mapPagaleveStateToPixParcelado(checkout.state, paymentState);
+      } catch {
+        // Mantém estado do checkout se endpoint de pagamento oscilar
+      }
+    }
+
+    if (nextStatus === 'PAID' && !amountMatches) {
+      serverVerified = false;
+      nextStatus = 'PENDING';
+      console.error(
+        `[PixParcelado] Divergência de valor na confirmação da operação ${current.operation_code}`
+      );
+    }
+
+    const changed = previousStatus !== nextStatus || String(current.pagaleve_payment_id || '') !== String(paymentId || '');
+    const paidAtSql =
+      nextStatus === 'PAID' ? current.paid_at || new Date().toISOString() : current.paid_at;
+    const cancelledAtSql =
+      nextStatus === 'CANCELLED' ? current.cancelled_at || new Date().toISOString() : current.cancelled_at;
+    const refundedAtSql =
+      nextStatus === 'REFUNDED' ? current.refunded_at || new Date().toISOString() : current.refunded_at;
+
+    const updated = await sql`
+      UPDATE pix_parcelado_orders
+      SET
+        pagaleve_payment_id = COALESCE(${paymentId}, pagaleve_payment_id),
+        woo_order_status = ${String(checkout.state || '')},
+        status = ${nextStatus},
+        verified_on_server = ${serverVerified},
+        verified_at = NOW(),
+        capture_attempted_at = CASE
+          WHEN ${captureAttempted} AND capture_attempted_at IS NULL THEN NOW()
+          ELSE capture_attempted_at
+        END,
+        paid_at = ${paidAtSql},
+        cancelled_at = ${cancelledAtSql},
+        refunded_at = ${refundedAtSql},
+        last_webhook_delivery_id = COALESCE(${options?.deliveryId || null}, last_webhook_delivery_id),
+        updated_at = NOW()
+      WHERE id = ${current.id}
+      RETURNING *
+    `;
+
+    if (previousStatus !== 'PAID' && nextStatus === 'PAID' && serverVerified) {
+      const linkedCode =
+        current.metadata && typeof current.metadata === 'object'
+          ? String((current.metadata as Record<string, any>).linkedCardLinkCode || '').trim()
+          : '';
+      if (linkedCode) {
+        await sql`
+          UPDATE card_payment_links
+          SET
+            status = 'PAID',
+            paid_at = COALESCE(paid_at, NOW()),
+            paid_amount = ${Number(current.amount)},
+            paid_installments = ${Number(current.installments_plan || 4)},
+            card_brand = 'pix_parcelado',
+            updated_at = NOW()
+          WHERE code = ${linkedCode} AND status = 'PENDING'
+        `.catch(() => {});
+      }
+      await notifyClinicPaymentConfirmed({
+        clinic_id: String(current.clinic_id),
+        created_by_user_id: current.created_by_user_id ? String(current.created_by_user_id) : null,
+        operation_code: String(current.operation_code),
+        amount: Number(current.amount),
+      });
+    }
+
+    return {
+      order: mapOrderRow({ ...updated[0], clinic_nome: current.clinic_nome }),
+      changed,
+    };
+  }
+
+  // ── FLUXO WOOCOMMERCE AUXILIAR (LEGADO/OPCIONAL) ───────────────────────────
   if (!current.woo_order_id) {
     return { order: mapOrderRow(current), changed: false };
   }
@@ -573,7 +885,6 @@ export async function syncPixParceladoOrderById(
   let nextStatus = mapWooOrderStatusToPixParcelado(wooOrder.status, meta.pagaleveState);
   let serverVerified = true;
 
-  // Confirmação rigorosa de valor e moeda no servidor antes de aprovar como PAID
   if (nextStatus === 'PAID') {
     const wooTotal = roundBrl(Number(wooOrder.total || 0));
     const expectedTotal = roundBrl(Number(current.amount || 0));
@@ -588,7 +899,6 @@ export async function syncPixParceladoOrderById(
     }
   }
 
-  const previousStatus = String(current.status);
   const changed =
     previousStatus !== nextStatus ||
     String(current.woo_order_status || '') !== String(wooOrder.status || '');
@@ -621,33 +931,12 @@ export async function syncPixParceladoOrderById(
   `;
 
   if (previousStatus !== 'PAID' && nextStatus === 'PAID' && serverVerified) {
-    try {
-      const recipients = await sql`
-        SELECT id FROM users
-        WHERE clinic_id = ${current.clinic_id}
-          AND ativo = TRUE
-          AND role IN ('CLINIC_ADMIN', 'CLINIC_FINANCIAL')
-        LIMIT 10
-      `;
-      const userIds = new Set<string>(recipients.map((r: any) => String(r.id)));
-      if (current.created_by_user_id) {
-        userIds.add(String(current.created_by_user_id));
-      }
-      await Promise.all(
-        Array.from(userIds).map(uid =>
-          createNotification({
-            userId: uid,
-            clinicId: String(current.clinic_id),
-            tipo: 'PAGAMENTO_CONFIRMADO',
-            titulo: 'Pix Parcelado confirmado (Pagaleve)',
-            mensagem: `Operação ${current.operation_code} no valor de R$ ${Number(current.amount).toFixed(2).replace('.', ',')} confirmada no servidor.`,
-            link: '/pix-parcelado',
-          }).catch(() => {})
-        )
-      );
-    } catch {
-      // Falha de notificação nunca bloqueia a confirmação financeira
-    }
+    await notifyClinicPaymentConfirmed({
+      clinic_id: String(current.clinic_id),
+      created_by_user_id: current.created_by_user_id ? String(current.created_by_user_id) : null,
+      operation_code: String(current.operation_code),
+      amount: Number(current.amount),
+    });
   }
 
   return {
@@ -683,10 +972,10 @@ export async function cancelPixParceladoOrder(
     throw new Error('Operação de Pix Parcelado não encontrada.');
   }
   if (['PAID', 'REFUNDED'].includes(String(current.status))) {
-    throw new Error('Não é possível cancelar uma operação já paga ou reembolsada.');
+    throw new Error('Operações já pagas devem ser estornadas em vez de canceladas.');
   }
 
-  if (current.woo_order_id) {
+  if (current.integration_mode === 'woocommerce' && current.woo_order_id) {
     const settings = await getPixParceladoSettings();
     try {
       await cancelWooOrder(Number(current.woo_order_id), settings.woo_base_url);
@@ -711,12 +1000,252 @@ export async function cancelPixParceladoOrder(
   return mapOrderRow({ ...updated[0], clinic_nome: current.clinic_nome });
 }
 
+export async function refundPixParceladoOrder(
+  orderId: string,
+  options?: {
+    clinicId?: string | null;
+    reason?: 'REQUESTED_BY_CUSTOMER' | 'DUPLICATE' | 'FRAUDULENT';
+  }
+): Promise<PixParceladoOrderDTO> {
+  await ensurePixParceladoSchema();
+
+  const rows = options?.clinicId
+    ? await sql`
+        SELECT o.*, c.nome_fantasia AS clinic_nome
+        FROM pix_parcelado_orders o
+        JOIN clinics c ON c.id = o.clinic_id
+        WHERE o.id = ${orderId} AND o.clinic_id = ${options.clinicId}
+        LIMIT 1
+      `
+    : await sql`
+        SELECT o.*, c.nome_fantasia AS clinic_nome
+        FROM pix_parcelado_orders o
+        JOIN clinics c ON c.id = o.clinic_id
+        WHERE o.id = ${orderId}
+        LIMIT 1
+      `;
+
+  const current = rows[0];
+  if (!current) {
+    throw new Error('Operação de Pix Parcelado não encontrada.');
+  }
+  if (String(current.status) !== 'PAID') {
+    throw new Error('Apenas operações confirmadas/pagas podem ser estornadas.');
+  }
+  if (current.integration_mode !== 'direct_api' || !current.pagaleve_payment_id) {
+    throw new Error(
+      'Estorno automático via API disponível apenas para operações capturadas na integração direta.'
+    );
+  }
+
+  const env: PixParceladoEnvironment = current.environment === 'production' ? 'production' : 'sandbox';
+  const refund = await refundPagalevePayment({
+    environment: env,
+    paymentId: String(current.pagaleve_payment_id),
+    amountBrl: Number(current.amount),
+    reason: options?.reason || 'REQUESTED_BY_CUSTOMER',
+    reference: `REF-${current.operation_code}`,
+    description: `Estorno operação ${current.operation_code}`,
+    idempotencyKey: `refund_${current.operation_code}`,
+  });
+
+  const updated = await sql`
+    UPDATE pix_parcelado_orders
+    SET
+      status = 'REFUNDED',
+      refund_id = ${String(refund.id || '') || null},
+      refunded_at = COALESCE(refunded_at, NOW()),
+      updated_at = NOW()
+    WHERE id = ${current.id}
+    RETURNING *
+  `;
+
+  return mapOrderRow({ ...updated[0], clinic_nome: current.clinic_nome });
+}
+
 /**
- * Processa webhooks autenticados do WooCommerce (`order.created`, `order.updated`).
- * 1. Aceita ping inicial de verificação do WooCommerce sem alterar dados.
- * 2. Valida assinatura HMAC-SHA256 Base64 (`X-WC-Webhook-Signature`).
- * 3. Garante idempotência por `X-WC-Webhook-Delivery-Id`.
- * 4. Revalida o pedido diretamente na API REST do WooCommerce antes de aprovar qualquer status.
+ * Processa webhooks diretos da API REST (POST /api/webhooks/pagaleve e /api/webhooks/pagaleve/[token]).
+ * 1. Se PAGALEVE_WEBHOOK_SECRET estiver configurado, valida token por comparação timing-safe.
+ * 2. Garante idempotência em pix_parcelado_webhook_events.
+ * 3. Revalida o checkout diretamente via GET /v1/checkouts/{id} e captura automaticamente se AUTHORIZED.
+ */
+export async function processDirectPagaleveWebhook(params: {
+  rawBody: string;
+  pathToken?: string | null;
+  headerToken?: string | null;
+}): Promise<{ httpStatus: number; body: Record<string, unknown> }> {
+  await ensurePixParceladoSchema();
+
+  if (isPagaleveWebhookSecretConfigured()) {
+    const provided = params.pathToken || params.headerToken;
+    if (!verifyPagaleveWebhookToken(provided)) {
+      return { httpStatus: 401, body: { error: 'Token de webhook inválido.' } };
+    }
+  }
+
+  let payload: any;
+  try {
+    payload = JSON.parse(params.rawBody);
+  } catch {
+    return { httpStatus: 400, body: { error: 'Payload JSON inválido.' } };
+  }
+
+  const checkoutId = String(payload?.id || payload?.checkout_id || '').trim();
+  const orderReference = String(payload?.orderReference || payload?.reference || '').trim();
+  const state = String(payload?.state || payload?.status || '').trim().toUpperCase();
+
+  if (!checkoutId && !orderReference) {
+    return { httpStatus: 200, body: { ok: true, ignored: true } };
+  }
+
+  const eventHash = createHash('sha256').update(params.rawBody, 'utf8').digest('hex');
+  const deliveryId = `pgapi_${checkoutId || orderReference}_${state || eventHash.slice(0, 12)}`.slice(
+    0,
+    120
+  );
+
+  const dup = await sql`
+    SELECT id, mapped_status FROM pix_parcelado_webhook_events
+    WHERE delivery_id = ${deliveryId}
+    LIMIT 1
+  `;
+  if (dup[0]) {
+    return {
+      httpStatus: 200,
+      body: { ok: true, duplicate: true, status: dup[0].mapped_status },
+    };
+  }
+
+  let matchedRows: any[] = [];
+  if (checkoutId) {
+    matchedRows = await sql`
+      SELECT id FROM pix_parcelado_orders
+      WHERE pagaleve_checkout_id = ${checkoutId}
+      LIMIT 1
+    `;
+  }
+  if (!matchedRows[0] && orderReference) {
+    matchedRows = await sql`
+      SELECT id FROM pix_parcelado_orders
+      WHERE operation_code = ${orderReference}
+      LIMIT 1
+    `;
+  }
+
+  if (!matchedRows[0]) {
+    await sql`
+      INSERT INTO pix_parcelado_webhook_events (
+        delivery_id, topic, woo_order_id, event_hash, mapped_status, server_verified
+      ) VALUES (
+        ${deliveryId}, ${`direct_api.${state || 'EVENT'}`}, NULL, ${eventHash}, 'IGNORED', FALSE
+      )
+      ON CONFLICT (delivery_id) DO NOTHING
+    `;
+    return { httpStatus: 200, body: { ok: true, ignored: true } };
+  }
+
+  // Reconfirmação obrigatória no servidor (e captura automática se AUTHORIZED)
+  const synced = await syncPixParceladoOrderById(String(matchedRows[0].id), { deliveryId });
+
+  await sql`
+    INSERT INTO pix_parcelado_webhook_events (
+      delivery_id, topic, woo_order_id, event_hash, mapped_status, server_verified
+    ) VALUES (
+      ${deliveryId}, ${`direct_api.${state || 'EVENT'}`}, NULL, ${eventHash},
+      ${synced.order.status}, ${synced.order.verified_on_server}
+    )
+    ON CONFLICT (delivery_id) DO NOTHING
+  `;
+
+  return {
+    httpStatus: 200,
+    body: {
+      ok: true,
+      operationCode: synced.order.operation_code,
+      status: synced.order.status,
+      serverVerified: synced.order.verified_on_server,
+      changed: synced.changed,
+    },
+  };
+}
+
+/**
+ * Consulta pública sanitizada (sem PII e 100% white-label) para as telas do paciente
+ * `/pix-parcelado/pagar/[code]` e `/pix-parcelado/retorno/[code]`.
+ */
+export async function getPublicPixParceladoByCode(
+  operationCode: string,
+  forceSync = false
+): Promise<{
+  operationCode: string;
+  status: PixParceladoStatus;
+  clinicNome: string;
+  clinicCidade: string | null;
+  clinicEstado: string | null;
+  patientFirstName: string;
+  amount: number;
+  installmentsPlan: number;
+  schedule: Array<{ numero: number; dias: number; valor: number; rotulo: string }>;
+  environment: PixParceladoEnvironment;
+  verifiedOnServer: boolean;
+  paidAt: string | null;
+  checkoutUrl: string | null;
+} | null> {
+  await ensurePixParceladoSchema();
+  const cleanCode = String(operationCode || '').trim().toUpperCase();
+  if (!isValidPixParceladoCode(cleanCode)) return null;
+
+  const rows = await sql`
+    SELECT o.id, o.operation_code, o.patient_name, o.amount, o.installments_plan,
+           o.environment, o.status, o.verified_on_server, o.paid_at, o.payment_url,
+           c.nome_fantasia AS clinic_nome, c.cidade AS clinic_cidade, c.estado AS clinic_estado
+    FROM pix_parcelado_orders o
+    JOIN clinics c ON c.id = o.clinic_id
+    WHERE UPPER(o.operation_code) = ${cleanCode}
+    LIMIT 1
+  `;
+  let row = rows[0];
+  if (!row) return null;
+
+  if (forceSync && ['PENDING', 'AUTHORIZED'].includes(String(row.status))) {
+    try {
+      const synced = await syncPixParceladoOrderById(String(row.id));
+      row = {
+        ...row,
+        status: synced.order.status,
+        verified_on_server: synced.order.verified_on_server,
+        paid_at: synced.order.paid_at,
+        payment_url: synced.order.payment_url,
+      };
+    } catch {
+      // Mantém último estado conhecido em caso de oscilação de rede
+    }
+  }
+
+  const amount = Number(row.amount || 0);
+  const installmentsPlan = Number(row.installments_plan || 4);
+  const status = (row.status || 'PENDING') as PixParceladoStatus;
+  const firstName = String(row.patient_name || '').trim().split(/\s+/)[0] || '';
+
+  return {
+    operationCode: String(row.operation_code),
+    status,
+    clinicNome: String(row.clinic_nome || 'Clínica Parceira'),
+    clinicCidade: row.clinic_cidade ? String(row.clinic_cidade) : null,
+    clinicEstado: row.clinic_estado ? String(row.clinic_estado) : null,
+    patientFirstName: firstName,
+    amount,
+    installmentsPlan,
+    schedule: calculateBiweeklyInstallmentsPreview(amount, installmentsPlan),
+    environment: row.environment === 'production' ? 'production' : 'sandbox',
+    verifiedOnServer: Boolean(row.verified_on_server),
+    paidAt: row.paid_at ? String(row.paid_at) : null,
+    checkoutUrl: status === 'PENDING' && row.payment_url ? String(row.payment_url) : null,
+  };
+}
+
+/**
+ * Processa webhooks autenticados do WooCommerce (modo auxiliar opcional).
  */
 export async function processWooWebhookEvent(params: {
   rawBody: string;
@@ -765,7 +1294,6 @@ export async function processWooWebhookEvent(params: {
     String(params.deliveryIdHeader || '').trim().slice(0, 120) ||
     `hash_${eventHash.slice(0, 48)}`;
 
-  // Idempotência: ignora entregas repetidas já processadas
   const dup = await sql`
     SELECT id, mapped_status FROM pix_parcelado_webhook_events
     WHERE delivery_id = ${deliveryId}
@@ -806,10 +1334,7 @@ export async function processWooWebhookEvent(params: {
     };
   }
 
-  // Confirmação obrigatória no servidor WooCommerce (nunca confia cegamente no payload recebido)
-  const synced = await syncPixParceladoOrderById(String(matchedRows[0].id), {
-    deliveryId,
-  });
+  const synced = await syncPixParceladoOrderById(String(matchedRows[0].id), { deliveryId });
 
   await sql`
     INSERT INTO pix_parcelado_webhook_events (
@@ -980,3 +1505,15 @@ export async function setClinicPixParceladoConfig(params: {
     splitReadiness: evaluatePagaleveSplitReadiness(settings),
   };
 }
+
+export function getDirectApiDiagnosticsMeta(environment: PixParceladoEnvironment) {
+  const cfg = getPagaleveApiConfig(environment);
+  return {
+    baseUrl: cfg.baseUrl,
+    credentialsConfigured: isPagaleveApiConfigured(environment),
+    webhookSecretConfigured: isPagaleveWebhookSecretConfigured(),
+    webhookEndpoint: '/api/webhooks/pagaleve/[token]',
+  };
+}
+
+export { PagaleveApiError };

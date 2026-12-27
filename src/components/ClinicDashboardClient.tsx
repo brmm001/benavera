@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
   Plus, Lock, Sliders, RotateCcw, Calculator, Kanban, Link2, FileCheck,
-  Sparkles, BarChart3, ArrowRight, CheckCircle2, EyeOff, RefreshCw,
+  Sparkles, BarChart3, ArrowRight, CheckCircle2, EyeOff, RefreshCw, QrCode,
 } from 'lucide-react';
 import type { ClinicPreferences, ResolvedModule } from '@/lib/clinic-modules';
 
@@ -63,6 +63,7 @@ const KPI_CATALOG = [
 
 const SHORTCUT_CATALOG = [
   { id: 'novo_financiamento', label: 'Novo financiamento', href: '/novo-financiamento', moduleId: null, icon: Plus },
+  { id: 'pix_parcelado', label: 'Pix Parcelado', href: '/pix-parcelado', moduleId: null, icon: QrCode },
   { id: 'simulador', label: 'Simular parcelas', href: '/painel/simulador', moduleId: 'simulador', icon: Calculator },
   { id: 'recuperacao', label: 'Recuperar orçamentos', href: '/painel/recuperacao', moduleId: 'recuperacao', icon: RotateCcw },
   { id: 'crm', label: 'Abrir CRM', href: '/painel/crm', moduleId: 'crm', icon: Kanban },

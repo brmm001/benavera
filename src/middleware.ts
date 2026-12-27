@@ -48,6 +48,9 @@ const PROTECTED_PREFIXES = [
 const PUBLIC_EXCEPTIONS = [
   '/admin/login',
   '/representante/login',
+  '/pix-parcelado/pagar',
+  '/pix-parcelado/retorno',
+  '/api/pix-parcelado/public',
 ];
 
 function isProtectedRoute(pathname: string): boolean {

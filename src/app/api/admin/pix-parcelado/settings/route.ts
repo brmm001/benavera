@@ -1,14 +1,16 @@
 // src/app/api/admin/pix-parcelado/settings/route.ts
-// Backoffice Benavera: configurações globais, liberação por clínica, teste de saúde WooCommerce/Pagaleve e readiness de Split
+// Backoffice Benavera: configuração da API Direta Pagaleve (e modo WooCommerce auxiliar opcional), liberação por clínica e readiness de Split
 
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminSession } from '@/lib/auth';
 import {
+  getDirectApiDiagnosticsMeta,
   getPixParceladoSettings,
   listClinicsPixParceladoAccess,
   setClinicPixParceladoConfig,
   updatePixParceladoSettings,
 } from '@/lib/pix-parcelado/service';
+import { testPagaleveApiConnection } from '@/lib/pix-parcelado/pagaleve-api-client';
 import {
   isWooPagaleveConfigured,
   isWooWebhookSecretConfigured,
@@ -30,12 +32,18 @@ export async function GET() {
 
     const productionEnvUnlocked =
       String(process.env.PIX_PARCELADO_ALLOW_PRODUCTION || '').trim().toLowerCase() === 'true';
+    const directApi = getDirectApiDiagnosticsMeta(settings.environment);
 
     return NextResponse.json(
       {
         settings,
         clinics,
         envStatus: {
+          integrationMode: settings.integration_mode,
+          directApiBaseUrl: directApi.baseUrl,
+          directApiCredentialsConfigured: directApi.credentialsConfigured,
+          directApiWebhookSecretConfigured: directApi.webhookSecretConfigured,
+          directApiWebhookEndpoint: directApi.webhookEndpoint,
           wooBaseUrl: settings.woo_base_url,
           wooRestKeysConfigured: isWooPagaleveConfigured(settings.woo_base_url),
           wooWebhookSecretConfigured: isWooWebhookSecretConfigured(),
@@ -50,7 +58,10 @@ export async function GET() {
     );
   } catch (err) {
     console.error('[API Admin PixParcelado GET] Erro:', err instanceof Error ? err.message : 'erro');
-    return NextResponse.json({ error: 'Erro ao carregar configurações do Pix Parcelado.' }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Erro ao carregar configurações do Pix Parcelado.' },
+      { status: 500 }
+    );
   }
 }
 
@@ -64,6 +75,18 @@ export async function PATCH(request: NextRequest) {
   const action = String(body.action || 'update_settings').trim().toLowerCase();
 
   try {
+    if (action === 'test_direct_api') {
+      const settings = await getPixParceladoSettings();
+      const targetEnv =
+        body.environment === 'production'
+          ? 'production'
+          : body.environment === 'sandbox'
+            ? 'sandbox'
+            : settings.environment;
+      const directHealth = await testPagaleveApiConnection(targetEnv);
+      return NextResponse.json({ directHealth });
+    }
+
     if (action === 'test_connection') {
       const settings = await getPixParceladoSettings();
       const targetUrl =
