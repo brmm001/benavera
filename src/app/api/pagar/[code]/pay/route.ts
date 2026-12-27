@@ -150,6 +150,11 @@ export async function POST(
       const payerCpf = onlyDigits(body.payerCpf || link.patient_cpf);
       const payerEmail = String(body.payerEmail || link.patient_email || '').trim().toLowerCase();
       const payerPhone = onlyDigits(body.payerPhone || link.patient_celular);
+      const addrObj =
+        body.billingAddress && typeof body.billingAddress === 'object'
+          ? (body.billingAddress as Record<string, any>)
+          : null;
+      const payerZip = onlyDigits(addrObj?.zipCode || body.postalCode);
 
       if (payerName.length < 3) {
         return NextResponse.json(
@@ -157,19 +162,48 @@ export async function POST(
           { status: 400 }
         );
       }
-      if (payerCpf.length === 11 && !isValidCpfDigits(payerCpf)) {
-        return NextResponse.json({ error: 'Informe um CPF válido.' }, { status: 400 });
+      if (!isValidCpfDigits(payerCpf)) {
+        return NextResponse.json(
+          { error: 'Informe um CPF válido (11 dígitos) para análise do Pix Parcelado.' },
+          { status: 400 }
+        );
+      }
+      if (!payerEmail.includes('@')) {
+        return NextResponse.json(
+          { error: 'Informe um e-mail válido para continuar no Pix Parcelado.' },
+          { status: 400 }
+        );
+      }
+      if (payerPhone.length < 10) {
+        return NextResponse.json(
+          { error: 'Informe um celular/WhatsApp com DDD para continuar no Pix Parcelado.' },
+          { status: 400 }
+        );
+      }
+      if (payerZip.length !== 8) {
+        return NextResponse.json(
+          { error: 'Informe seu CEP (8 dígitos) para validação cadastral do Pix Parcelado.' },
+          { status: 400 }
+        );
       }
 
       try {
         const created = await createPixParceladoOrder({
           session: null,
           clinicId: String(link.clinic_id),
-          idempotencyKey: `cardlink_${String(link.code)}_${payerCpf || 'guest'}`.slice(0, 110),
+          idempotencyKey: `cardlink_${String(link.code)}_${payerCpf}`.slice(0, 110),
           patientName: payerName,
-          patientCpf: payerCpf.length === 11 ? payerCpf : null,
-          patientEmail: payerEmail || null,
-          patientPhone: payerPhone || null,
+          patientCpf: payerCpf,
+          patientEmail: payerEmail,
+          patientPhone: payerPhone,
+          billingAddress: {
+            zipCode: payerZip,
+            street: addrObj?.street ? String(addrObj.street) : undefined,
+            number: addrObj?.number ? String(addrObj.number) : undefined,
+            neighborhood: addrObj?.neighborhood ? String(addrObj.neighborhood) : undefined,
+            city: addrObj?.city ? String(addrObj.city) : undefined,
+            state: addrObj?.state ? String(addrObj.state) : undefined,
+          },
           internalReference: `Link #${String(link.code).toUpperCase()}`,
           amount: Number(link.net_amount || 0),
           linkedCardLinkCode: String(link.code),

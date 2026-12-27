@@ -260,6 +260,14 @@ describe('Pix Parcelado — API Direta REST (Auth JWT + Checkout + Captura + Ree
         patientEmail: 'beatriz@example.com',
         patientPhone: '(11) 98765-4321',
         patientCpfDigits: '52998224725',
+        billingAddress: {
+          zipCode: '01001000',
+          street: 'Praça da Sé',
+          number: '100',
+          neighborhood: 'Sé',
+          city: 'São Paulo',
+          state: 'SP',
+        },
       });
 
       assert.equal(chk.checkoutId, 'chk_pg_001');
@@ -272,7 +280,11 @@ describe('Pix Parcelado — API Direta REST (Auth JWT + Checkout + Captura + Ree
       assert.equal(chkCall.body.is_pix_upfront, false);
       assert.equal(chkCall.body.order.amount, 160000);
       assert.equal(chkCall.body.order.items[0].price, 160000);
+      assert.equal(chkCall.body.order.shipping.pickup, true);
+      assert.equal(chkCall.body.order.shipping.address.zip_code, '01001000');
       assert.equal(chkCall.body.shopper.cpf, '52998224725');
+      assert.equal(chkCall.body.shopper.billing_address.zip_code, '01001000');
+      assert.equal(chkCall.body.shopper.billing_address.phone_number, '11987654321');
 
       // 2. Captura (simula 401 -> renova JWT automaticamente -> sucesso com jwt_token_2)
       const payment = await createPagalevePaymentCapture({

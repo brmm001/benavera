@@ -18,6 +18,7 @@ import {
   buildPixParceladoWhatsAppUrl,
   buildSanitizedExternalServiceLabel,
   calculateBiweeklyInstallmentsPreview,
+  isValidCpfDigits,
   isValidPixParceladoCode,
   mapWooOrderStatusToPixParcelado,
   maskCpfForStorage,
@@ -25,6 +26,7 @@ import {
   onlyDigits,
   roundBrl,
   toCents,
+  type PixParceladoBillingAddress,
   type PixParceladoEnvironment,
   type PixParceladoIntegrationMode,
   type PixParceladoOrderDTO,
@@ -530,6 +532,7 @@ export async function createPixParceladoOrder(params: {
   patientCpf?: string | null;
   patientEmail?: string | null;
   patientPhone?: string | null;
+  billingAddress?: PixParceladoBillingAddress | null;
   internalReference?: string | null;
   amount: number;
   installmentsPlan?: number;
@@ -553,6 +556,28 @@ export async function createPixParceladoOrder(params: {
   const patientName = String(params.patientName || '').trim();
   if (patientName.length < 3) {
     throw new Error('Informe o nome completo do paciente.');
+  }
+
+  const cpfDigits = onlyDigits(params.patientCpf);
+  const cleanEmail = String(params.patientEmail || '').trim().toLowerCase().slice(0, 160) || null;
+  const cleanPhone = onlyDigits(params.patientPhone).replace(/^55(?=\d{10,11}$)/, '').slice(0, 20) || null;
+  const cleanZip = onlyDigits(params.billingAddress?.zipCode);
+
+  // Na integração direta via API, dados cadastrais completos (CPF, celular, e-mail e CEP)
+  // são essenciais para consulta nos birôs de crédito e aprovação do parcelamento.
+  if (settings.integration_mode === 'direct_api') {
+    if (!isValidCpfDigits(cpfDigits)) {
+      throw new Error('Informe um CPF válido do paciente (obrigatório para análise do Pix Parcelado).');
+    }
+    if (!cleanPhone || cleanPhone.length < 10) {
+      throw new Error('Informe um celular/WhatsApp com DDD do paciente para o Pix Parcelado.');
+    }
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      throw new Error('Informe um e-mail real do paciente para a análise do Pix Parcelado.');
+    }
+    if (cleanZip.length !== 8) {
+      throw new Error('Informe o CEP completo (8 dígitos) do paciente para validação cadastral.');
+    }
   }
 
   const installmentsPlan = Math.max(
@@ -589,10 +614,7 @@ export async function createPixParceladoOrder(params: {
   // LGPD Art. 11: envia apenas rótulo comercial genérico — nunca dados clínicos
   const serviceLabel = buildSanitizedExternalServiceLabel(operationCode);
   const internalRef = String(params.internalReference || '').trim().slice(0, 180) || null;
-  const cpfDigits = onlyDigits(params.patientCpf);
   const cpfMasked = maskCpfForStorage(cpfDigits);
-  const cleanEmail = String(params.patientEmail || '').trim().toLowerCase().slice(0, 160) || null;
-  const cleanPhone = onlyDigits(params.patientPhone).slice(0, 20) || null;
 
   // Blueprint arquitetural de split (NUNCA executado nem simulado antes de aprovação formal)
   const splitBlueprint = buildPagaleveSplitBlueprint({
@@ -626,6 +648,17 @@ export async function createPixParceladoOrder(params: {
       patientEmail: cleanEmail,
       patientPhone: cleanPhone,
       patientCpfDigits: cpfDigits.length === 11 ? cpfDigits : null,
+      billingAddress:
+        cleanZip.length === 8
+          ? {
+              zipCode: cleanZip,
+              street: params.billingAddress?.street,
+              number: params.billingAddress?.number,
+              neighborhood: params.billingAddress?.neighborhood,
+              city: params.billingAddress?.city,
+              state: params.billingAddress?.state,
+            }
+          : null,
     });
     checkoutId = created.checkoutId;
     paymentUrl = created.checkoutUrl;

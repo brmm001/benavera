@@ -136,6 +136,19 @@ export async function POST(request: NextRequest) {
       patientCpf: body.patientCpf ? String(body.patientCpf) : null,
       patientEmail: body.patientEmail ? String(body.patientEmail) : null,
       patientPhone: body.patientPhone ? String(body.patientPhone) : null,
+      billingAddress:
+        body.billingAddress && typeof body.billingAddress === 'object'
+          ? {
+              zipCode: String(body.billingAddress.zipCode || body.billingAddress.cep || ''),
+              street: body.billingAddress.street ? String(body.billingAddress.street) : undefined,
+              number: body.billingAddress.number ? String(body.billingAddress.number) : undefined,
+              neighborhood: body.billingAddress.neighborhood
+                ? String(body.billingAddress.neighborhood)
+                : undefined,
+              city: body.billingAddress.city ? String(body.billingAddress.city) : undefined,
+              state: body.billingAddress.state ? String(body.billingAddress.state) : undefined,
+            }
+          : null,
       internalReference: body.internalReference ? String(body.internalReference) : null,
       amount: Number(body.amount),
       installmentsPlan: body.installmentsPlan ? Number(body.installmentsPlan) : undefined,

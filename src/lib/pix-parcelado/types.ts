@@ -155,6 +155,33 @@ export function onlyDigits(raw: unknown): string {
   return String(raw ?? '').replace(/\D/g, '');
 }
 
+export function isValidCpfDigits(raw: unknown): boolean {
+  const digits = onlyDigits(raw);
+  if (digits.length !== 11) return false;
+  if (/^(\d)\1{10}$/.test(digits)) return false;
+
+  let sum = 0;
+  for (let i = 0; i < 9; i++) sum += Number(digits[i]) * (10 - i);
+  let check1 = (sum * 10) % 11;
+  if (check1 === 10) check1 = 0;
+  if (check1 !== Number(digits[9])) return false;
+
+  sum = 0;
+  for (let i = 0; i < 10; i++) sum += Number(digits[i]) * (11 - i);
+  let check2 = (sum * 10) % 11;
+  if (check2 === 10) check2 = 0;
+  return check2 === Number(digits[10]);
+}
+
+export interface PixParceladoBillingAddress {
+  zipCode: string;
+  street?: string;
+  number?: string;
+  neighborhood?: string;
+  city?: string;
+  state?: string;
+}
+
 /**
  * Mascara CPF para exibição/auditoria em conformidade com a LGPD (ex.: "***.456.789-**").
  * Nunca grava CPF em texto claro em logs.

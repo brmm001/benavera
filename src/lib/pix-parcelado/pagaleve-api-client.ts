@@ -393,6 +393,7 @@ export async function createPagaleveCheckout(params: {
     neighborhood?: string;
     city?: string;
     state?: string;
+    zipCode?: string;
     zipcode?: string;
   } | null;
 }): Promise<{
@@ -407,11 +408,18 @@ export async function createPagaleveCheckout(params: {
   }
 
   const { firstName, lastName } = splitName(params.patientName);
+  const fullName = `${firstName} ${lastName}`.trim();
   const phoneDigits = onlyDigits(params.patientPhone).replace(/^55(?=\d{10,11}$)/, '');
   const cpfDigits = onlyDigits(params.patientCpfDigits);
-  const cleanEmail =
-    (params.patientEmail || '').trim().toLowerCase() ||
-    `pagamentos+${params.operationCode.toLowerCase()}@benavera.com.br`;
+  const cleanEmail = String(params.patientEmail || '').trim().toLowerCase();
+
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new PagaleveApiError(
+      'Informe um e-mail real do paciente para a análise do Pix Parcelado.',
+      400,
+      'INVALID_EMAIL'
+    );
+  }
 
   const shopper: Record<string, unknown> = {
     first_name: firstName,
@@ -424,15 +432,41 @@ export async function createPagaleveCheckout(params: {
   if (cpfDigits.length === 11) {
     shopper.cpf = cpfDigits;
   }
-  if (params.billingAddress && params.billingAddress.zipcode) {
-    shopper.billing_address = {
-      name: `${firstName} ${lastName}`.trim(),
-      street: params.billingAddress.street || 'Endereço informado',
-      number: params.billingAddress.number || 'S/N',
-      neighborhood: params.billingAddress.neighborhood || 'Centro',
-      city: params.billingAddress.city || 'São Paulo',
-      state: params.billingAddress.state || 'SP',
-      zipcode: onlyDigits(params.billingAddress.zipcode).slice(0, 8),
+
+  const rawZip = onlyDigits(params.billingAddress?.zipCode || params.billingAddress?.zipcode);
+  let normalizedAddress: Record<string, string> | null = null;
+  if (rawZip.length === 8) {
+    normalizedAddress = {
+      name: fullName,
+      street: String(params.billingAddress?.street || 'Rua não informada').trim().slice(0, 120),
+      number: String(params.billingAddress?.number || 'S/N').trim().slice(0, 20),
+      neighborhood: String(params.billingAddress?.neighborhood || 'Centro').trim().slice(0, 80),
+      city: String(params.billingAddress?.city || 'São Paulo').trim().slice(0, 80),
+      state: String(params.billingAddress?.state || 'SP').trim().toUpperCase().slice(0, 2),
+      zip_code: rawZip,
+      ...(phoneDigits.length >= 10 ? { phone_number: phoneDigits } : {}),
+    };
+    shopper.billing_address = normalizedAddress;
+  }
+
+  const orderObj: Record<string, unknown> = {
+    reference: params.operationCode,
+    amount: amountCents,
+    description: params.serviceLabel,
+    items: [
+      {
+        name: params.serviceLabel,
+        price: amountCents,
+        quantity: 1,
+        sku: 'BENAVERA-SERVICO',
+      },
+    ],
+  };
+  if (normalizedAddress) {
+    orderObj.shipping = {
+      amount: 0,
+      pickup: true,
+      address: normalizedAddress,
     };
   }
 
@@ -441,19 +475,7 @@ export async function createPagaleveCheckout(params: {
     cancel_url: params.cancelUrl,
     webhook_url: params.webhookUrl,
     is_pix_upfront: false,
-    order: {
-      reference: params.operationCode,
-      amount: amountCents,
-      description: params.serviceLabel,
-      items: [
-        {
-          name: params.serviceLabel,
-          price: amountCents,
-          quantity: 1,
-          sku: 'BENAVERA-SERVICO',
-        },
-      ],
-    },
+    order: orderObj,
     shopper,
   };
 

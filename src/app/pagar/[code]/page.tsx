@@ -181,6 +181,13 @@ function PagarCheckoutContent() {
   const [pixParcCpf, setPixParcCpf] = useState('');
   const [pixParcEmail, setPixParcEmail] = useState('');
   const [pixParcPhone, setPixParcPhone] = useState('');
+  const [pixParcCep, setPixParcCep] = useState('');
+  const [pixParcStreet, setPixParcStreet] = useState('');
+  const [pixParcNumber, setPixParcNumber] = useState('');
+  const [pixParcNeighborhood, setPixParcNeighborhood] = useState('');
+  const [pixParcCity, setPixParcCity] = useState('');
+  const [pixParcState, setPixParcState] = useState('');
+  const [pixParcCepLoading, setPixParcCepLoading] = useState(false);
   const [pixParcSubmitting, setPixParcSubmitting] = useState(false);
   const [pixParcError, setPixParcError] = useState<string | null>(null);
 
@@ -557,6 +564,29 @@ function PagarCheckoutContent() {
     }
   }
 
+  async function handlePixParcCepChange(raw: string) {
+    const formatted = fmtCepInput(raw);
+    setPixParcCep(formatted);
+    const digits = onlyDigits(formatted);
+    if (digits.length === 8) {
+      setPixParcCepLoading(true);
+      try {
+        const res = await fetch(`https://viacep.com.br/ws/${digits}/json/`);
+        const addr = await res.json().catch(() => null);
+        if (addr && !addr.erro) {
+          if (addr.logradouro) setPixParcStreet(String(addr.logradouro));
+          if (addr.bairro) setPixParcNeighborhood(String(addr.bairro));
+          if (addr.localidade) setPixParcCity(String(addr.localidade));
+          if (addr.uf) setPixParcState(String(addr.uf));
+        }
+      } catch {
+        // Permite preenchimento manual
+      } finally {
+        setPixParcCepLoading(false);
+      }
+    }
+  }
+
   async function handlePixParceladoSubmit(e: React.FormEvent) {
     e.preventDefault();
     setPixParcError(null);
@@ -566,8 +596,21 @@ function PagarCheckoutContent() {
       return;
     }
     const cpfDigits = onlyDigits(pixParcCpf);
-    if (cpfDigits.length > 0 && !isValidCpfDigits(cpfDigits)) {
-      setPixParcError('CPF inválido. Confira os 11 dígitos ou deixe em branco.');
+    if (!isValidCpfDigits(cpfDigits)) {
+      setPixParcError('Informe um CPF válido (11 dígitos) para análise do Pix Parcelado.');
+      return;
+    }
+    if (!pixParcEmail.includes('@')) {
+      setPixParcError('Informe um e-mail válido.');
+      return;
+    }
+    if (onlyDigits(pixParcPhone).length < 10) {
+      setPixParcError('Informe seu celular/WhatsApp com DDD.');
+      return;
+    }
+    const zipDigits = onlyDigits(pixParcCep);
+    if (zipDigits.length !== 8) {
+      setPixParcError('Informe seu CEP completo (8 dígitos).');
       return;
     }
 
@@ -579,9 +622,17 @@ function PagarCheckoutContent() {
         body: JSON.stringify({
           method: 'PIX_PARCELADO',
           payerName: pixParcName.trim(),
-          payerCpf: cpfDigits.length === 11 ? cpfDigits : undefined,
-          payerEmail: pixParcEmail.trim().toLowerCase() || undefined,
-          payerPhone: onlyDigits(pixParcPhone) || undefined,
+          payerCpf: cpfDigits,
+          payerEmail: pixParcEmail.trim().toLowerCase(),
+          payerPhone: onlyDigits(pixParcPhone),
+          billingAddress: {
+            zipCode: zipDigits,
+            street: pixParcStreet.trim() || undefined,
+            number: pixParcNumber.trim() || 'S/N',
+            neighborhood: pixParcNeighborhood.trim() || undefined,
+            city: pixParcCity.trim() || undefined,
+            state: pixParcState.trim() || undefined,
+          },
         }),
       });
       const d = await res.json().catch(() => ({}));
@@ -2985,11 +3036,12 @@ function PagarCheckoutContent() {
                           </div>
                           <div>
                             <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
-                              CPF (opcional — agiliza aprovação)
+                              CPF *
                             </label>
                             <input
                               type="text"
                               inputMode="numeric"
+                              required
                               value={pixParcCpf}
                               onChange={e => setPixParcCpf(fmtCpfInput(e.target.value))}
                               placeholder="000.000.000-00"
@@ -3009,10 +3061,11 @@ function PagarCheckoutContent() {
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px' }}>
                           <div>
                             <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
-                              Celular / WhatsApp
+                              Celular / WhatsApp *
                             </label>
                             <input
                               type="tel"
+                              required
                               value={pixParcPhone}
                               onChange={e => setPixParcPhone(fmtPhoneInput(e.target.value))}
                               placeholder="(11) 99999-9999"
@@ -3029,13 +3082,79 @@ function PagarCheckoutContent() {
                           </div>
                           <div>
                             <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
-                              E-mail
+                              E-mail *
                             </label>
                             <input
                               type="email"
+                              required
                               value={pixParcEmail}
                               onChange={e => setPixParcEmail(e.target.value)}
                               placeholder="voce@email.com"
+                              style={{
+                                width: '100%',
+                                padding: '10px 12px',
+                                borderRadius: '10px',
+                                border: '1px solid #cbd5e1',
+                                fontSize: '13.5px',
+                                boxSizing: 'border-box',
+                                fontFamily: 'inherit',
+                              }}
+                            />
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: '135px 1fr 90px', gap: '10px' }}>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                              CEP * {pixParcCepLoading && <span style={{ color: '#059669' }}>…</span>}
+                            </label>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              required
+                              value={pixParcCep}
+                              onChange={e => handlePixParcCepChange(e.target.value)}
+                              placeholder="00000-000"
+                              style={{
+                                width: '100%',
+                                padding: '10px 12px',
+                                borderRadius: '10px',
+                                border: '1px solid #cbd5e1',
+                                fontSize: '13.5px',
+                                boxSizing: 'border-box',
+                                fontFamily: 'inherit',
+                              }}
+                            />
+                          </div>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                              Endereço
+                            </label>
+                            <input
+                              type="text"
+                              value={pixParcStreet}
+                              onChange={e => setPixParcStreet(e.target.value)}
+                              placeholder="Rua / Avenida"
+                              style={{
+                                width: '100%',
+                                padding: '10px 12px',
+                                borderRadius: '10px',
+                                border: '1px solid #cbd5e1',
+                                fontSize: '13.5px',
+                                boxSizing: 'border-box',
+                                fontFamily: 'inherit',
+                              }}
+                            />
+                          </div>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                              Nº
+                            </label>
+                            <input
+                              type="text"
+                              value={pixParcNumber}
+                              onChange={e => setPixParcNumber(e.target.value)}
+                              placeholder="123"
                               style={{
                                 width: '100%',
                                 padding: '10px 12px',

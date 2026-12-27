@@ -68,6 +68,13 @@ export default function PixParceladoClinicPage() {
   const [patientPhone, setPatientPhone] = useState('');
   const [patientEmail, setPatientEmail] = useState('');
   const [patientCpf, setPatientCpf] = useState('');
+  const [patientCep, setPatientCep] = useState('');
+  const [patientStreet, setPatientStreet] = useState('');
+  const [patientNumber, setPatientNumber] = useState('');
+  const [patientNeighborhood, setPatientNeighborhood] = useState('');
+  const [patientCity, setPatientCity] = useState('');
+  const [patientState, setPatientState] = useState('');
+  const [cepLoading, setCepLoading] = useState(false);
   const [internalReference, setInternalReference] = useState('');
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -103,7 +110,30 @@ export default function PixParceladoClinicPage() {
   // Reinicia chave de idempotência quando o usuário altera o valor ou paciente
   useEffect(() => {
     idempotencyKeyRef.current = newClientIdempotencyKey();
-  }, [amountStr, patientName, patientCpf, internalReference]);
+  }, [amountStr, patientName, patientCpf, patientCep, internalReference]);
+
+  async function handleCepChange(raw: string) {
+    const digits = raw.replace(/\D/g, '').slice(0, 8);
+    const formatted = digits.length > 5 ? `${digits.slice(0, 5)}-${digits.slice(5)}` : digits;
+    setPatientCep(formatted);
+    if (digits.length === 8) {
+      setCepLoading(true);
+      try {
+        const res = await fetch(`https://viacep.com.br/ws/${digits}/json/`);
+        const addr = await res.json().catch(() => null);
+        if (addr && !addr.erro) {
+          if (addr.logradouro) setPatientStreet(String(addr.logradouro));
+          if (addr.bairro) setPatientNeighborhood(String(addr.bairro));
+          if (addr.localidade) setPatientCity(String(addr.localidade));
+          if (addr.uf) setPatientState(String(addr.uf));
+        }
+      } catch {
+        // Permite preenchimento manual se ViaCEP oscilar
+      } finally {
+        setCepLoading(false);
+      }
+    }
+  }
 
   const amountNum = parseMoney(amountStr);
   const installmentsSchedule = useMemo(
@@ -127,6 +157,22 @@ export default function PixParceladoClinicPage() {
       setFormError('Informe o nome completo do paciente.');
       return;
     }
+    if (patientCpf.replace(/\D/g, '').length !== 11) {
+      setFormError('Informe o CPF completo do paciente (11 dígitos) para análise de aprovação.');
+      return;
+    }
+    if (patientPhone.replace(/\D/g, '').length < 10) {
+      setFormError('Informe o WhatsApp/celular do paciente com DDD.');
+      return;
+    }
+    if (!patientEmail.includes('@')) {
+      setFormError('Informe o e-mail real do paciente.');
+      return;
+    }
+    if (patientCep.replace(/\D/g, '').length !== 8) {
+      setFormError('Informe o CEP completo do paciente (8 dígitos) para validação cadastral.');
+      return;
+    }
     const minVal = Number(config?.minAmount ?? 50);
     const maxVal = Number(config?.maxAmount ?? 15000);
     if (amountNum < minVal || amountNum > maxVal) {
@@ -145,9 +191,17 @@ export default function PixParceladoClinicPage() {
         body: JSON.stringify({
           amount: amountNum,
           patientName: patientName.trim(),
-          patientPhone: patientPhone.trim() || undefined,
-          patientEmail: patientEmail.trim() || undefined,
-          patientCpf: patientCpf.trim() || undefined,
+          patientPhone: patientPhone.trim(),
+          patientEmail: patientEmail.trim(),
+          patientCpf: patientCpf.trim(),
+          billingAddress: {
+            zipCode: patientCep.replace(/\D/g, ''),
+            street: patientStreet.trim() || undefined,
+            number: patientNumber.trim() || 'S/N',
+            neighborhood: patientNeighborhood.trim() || undefined,
+            city: patientCity.trim() || undefined,
+            state: patientState.trim() || undefined,
+          },
           internalReference: internalReference.trim() || undefined,
           installmentsPlan: Number(config?.maxInstallments || 4),
         }),
@@ -162,6 +216,12 @@ export default function PixParceladoClinicPage() {
         setPatientPhone('');
         setPatientEmail('');
         setPatientCpf('');
+        setPatientCep('');
+        setPatientStreet('');
+        setPatientNumber('');
+        setPatientNeighborhood('');
+        setPatientCity('');
+        setPatientState('');
         setInternalReference('');
         idempotencyKeyRef.current = newClientIdempotencyKey();
         await loadData();
@@ -539,10 +599,11 @@ export default function PixParceladoClinicPage() {
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
               <div>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                  WhatsApp do paciente
+                  WhatsApp do paciente *
                 </label>
                 <input
                   type="tel"
+                  required
                   disabled={!isEnabledForClinic || creating}
                   value={patientPhone}
                   onChange={e => setPatientPhone(formatPhoneBR(e.target.value))}
@@ -561,10 +622,11 @@ export default function PixParceladoClinicPage() {
 
               <div>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                  E-mail do paciente
+                  E-mail real do paciente *
                 </label>
                 <input
                   type="email"
+                  required
                   disabled={!isEnabledForClinic || creating}
                   value={patientEmail}
                   onChange={e => setPatientEmail(e.target.value)}
@@ -585,11 +647,12 @@ export default function PixParceladoClinicPage() {
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
               <div>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                  CPF (recomendado — agiliza aprovação)
+                  CPF do paciente *
                 </label>
                 <input
                   type="text"
                   inputMode="numeric"
+                  required
                   disabled={!isEnabledForClinic || creating}
                   value={patientCpf}
                   onChange={e => setPatientCpf(formatCpfCnpj(e.target.value))}
@@ -606,6 +669,74 @@ export default function PixParceladoClinicPage() {
                 />
               </div>
 
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
+                  CEP do paciente * {cepLoading && <span style={{ color: '#4040ca' }}>…</span>}
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  required
+                  disabled={!isEnabledForClinic || creating}
+                  value={patientCep}
+                  onChange={e => handleCepChange(e.target.value)}
+                  placeholder="00000-000"
+                  style={{
+                    width: '100%',
+                    padding: '10px 12px',
+                    borderRadius: '10px',
+                    border: '1px solid #cbd5e1',
+                    fontSize: '13.5px',
+                    boxSizing: 'border-box',
+                    fontFamily: 'inherit',
+                  }}
+                />
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 0.6fr 1fr', gap: '10px' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
+                  Endereço (preenchido pelo CEP)
+                </label>
+                <input
+                  type="text"
+                  disabled={!isEnabledForClinic || creating}
+                  value={patientStreet}
+                  onChange={e => setPatientStreet(e.target.value)}
+                  placeholder="Rua / Av."
+                  style={{
+                    width: '100%',
+                    padding: '10px 12px',
+                    borderRadius: '10px',
+                    border: '1px solid #cbd5e1',
+                    fontSize: '13.5px',
+                    boxSizing: 'border-box',
+                    fontFamily: 'inherit',
+                  }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
+                  Número
+                </label>
+                <input
+                  type="text"
+                  disabled={!isEnabledForClinic || creating}
+                  value={patientNumber}
+                  onChange={e => setPatientNumber(e.target.value)}
+                  placeholder="123"
+                  style={{
+                    width: '100%',
+                    padding: '10px 12px',
+                    borderRadius: '10px',
+                    border: '1px solid #cbd5e1',
+                    fontSize: '13.5px',
+                    boxSizing: 'border-box',
+                    fontFamily: 'inherit',
+                  }}
+                />
+              </div>
               <div>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
                   Referência interna (opcional)
