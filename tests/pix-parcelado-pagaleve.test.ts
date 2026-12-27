@@ -183,12 +183,20 @@ describe('Pix Parcelado — API Direta REST (Auth JWT + Checkout + Captura + Ree
       if (url.endsWith('/v1/authentication')) {
         authCount += 1;
         return new Response(
-          JSON.stringify({
-            access_token: `jwt_token_${authCount}`,
-            token_type: 'Bearer',
-            expires_in: 3600,
-          }),
-          { status: 201, headers: { 'Content-Type': 'application/json' } }
+          JSON.stringify(
+            authCount === 1
+              ? {
+                  token: `jwt_token_${authCount}`,
+                  refresh_token: 'ref_tok',
+                  expiration_date: new Date(Date.now() + 3600 * 1000).toISOString(),
+                }
+              : {
+                  access_token: `jwt_token_${authCount}`,
+                  token_type: 'Bearer',
+                  expires_in: 3600,
+                }
+          ),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
 

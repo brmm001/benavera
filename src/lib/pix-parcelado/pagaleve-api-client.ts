@@ -279,8 +279,18 @@ async function fetchAuthToken(cfg: PagaleveApiConfig, forceRefresh = false): Pro
     );
   }
 
-  const expiresIn = Number(data?.expires_in || 3600);
-  const ttlMs = Math.max(120, Math.min(3600, Number.isFinite(expiresIn) ? expiresIn : 3600)) * 1000;
+  let ttlSec = Number(data?.expires_in || 0);
+  if ((!Number.isFinite(ttlSec) || ttlSec <= 0) && data?.expiration_date) {
+    const parsedExpMs = Date.parse(String(data.expiration_date));
+    if (Number.isFinite(parsedExpMs) && parsedExpMs > Date.now()) {
+      ttlSec = Math.floor((parsedExpMs - Date.now()) / 1000);
+    }
+  }
+  if (!Number.isFinite(ttlSec) || ttlSec <= 0) {
+    ttlSec = 3600;
+  }
+
+  const ttlMs = Math.max(120, Math.min(7200, ttlSec)) * 1000;
   // Renova com margem de segurança de 5 minutos antes de expirar
   const safeTtlMs = Math.max(60_000, ttlMs - 300_000);
   _tokenCache.set(cacheKey, {
