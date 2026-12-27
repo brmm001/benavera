@@ -8,6 +8,12 @@ import {
   markCardLinkPayoutCompleted,
   syncCardPaymentLinkById,
 } from '@/lib/card-links/service';
+import {
+  listSmartCyclesForLink,
+  markSmartCyclePayoutCompleted,
+  triggerSmartCycleAnticipation,
+  triggerSmartCycleDunning,
+} from '@/lib/card-links/smart-installment';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -64,6 +70,87 @@ export async function POST(
         return NextResponse.json({ error: 'Apenas financeiro/admin Benavera pode confirmar repasse.' }, { status: 403 });
       }
       const res = await markCardLinkPayoutCompleted(id, session, typeof body.note === 'string' ? body.note : undefined);
+      if (!res.success) {
+        return NextResponse.json({ error: res.error }, { status: 400 });
+      }
+      return NextResponse.json({ success: true }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    if (action === 'get_cycles') {
+      const cycles = await listSmartCyclesForLink(id);
+      return NextResponse.json({ success: true, cycles }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    if (action === 'request_dunning') {
+      if (
+        !['CLINIC_ADMIN', 'CLINIC_FINANCIAL', 'BENAVERA_ADMIN', 'BENAVERA_FINANCEIRO'].includes(
+          session.role
+        )
+      ) {
+        return NextResponse.json(
+          { error: 'Apenas administrador ou financeiro pode acionar negativação Serasa.' },
+          { status: 403 }
+        );
+      }
+      const cycleId = String(body.cycleId || '').trim();
+      if (!UUID_RE.test(cycleId)) {
+        return NextResponse.json({ error: 'Parcela inválida.' }, { status: 400 });
+      }
+      const dunningType =
+        String(body.dunningType || '').toUpperCase() === 'DEBT_RECOVERY_ASSISTANCE'
+          ? 'DEBT_RECOVERY_ASSISTANCE'
+          : 'CREDIT_BUREAU';
+      const res = await triggerSmartCycleDunning({
+        cycleId,
+        type: dunningType,
+        actor: session,
+      });
+      if (!res.success) {
+        return NextResponse.json({ error: res.error }, { status: 400 });
+      }
+      return NextResponse.json(
+        { success: true, dunning: res.dunning },
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
+    if (action === 'request_cycle_anticipation') {
+      if (!staff || !['BENAVERA_ADMIN', 'BENAVERA_FINANCEIRO'].includes(session.role)) {
+        return NextResponse.json(
+          { error: 'Apenas financeiro/admin Benavera pode antecipar parcela no Asaas.' },
+          { status: 403 }
+        );
+      }
+      const cycleId = String(body.cycleId || '').trim();
+      if (!UUID_RE.test(cycleId)) {
+        return NextResponse.json({ error: 'Parcela inválida.' }, { status: 400 });
+      }
+      const res = await triggerSmartCycleAnticipation({ cycleId, actor: session });
+      if (!res.success) {
+        return NextResponse.json({ error: res.error }, { status: 400 });
+      }
+      return NextResponse.json(
+        { success: true, anticipation: res.anticipation },
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
+    if (action === 'mark_cycle_payout_paid') {
+      if (!staff || !['BENAVERA_ADMIN', 'BENAVERA_FINANCEIRO'].includes(session.role)) {
+        return NextResponse.json(
+          { error: 'Apenas financeiro/admin Benavera pode confirmar repasse da parcela.' },
+          { status: 403 }
+        );
+      }
+      const cycleId = String(body.cycleId || '').trim();
+      if (!UUID_RE.test(cycleId)) {
+        return NextResponse.json({ error: 'Parcela inválida.' }, { status: 400 });
+      }
+      const res = await markSmartCyclePayoutCompleted({
+        cycleId,
+        actor: session,
+        note: typeof body.note === 'string' ? body.note : undefined,
+      });
       if (!res.success) {
         return NextResponse.json({ error: res.error }, { status: 400 });
       }

@@ -8,6 +8,7 @@ import {
   calculateCardLinkPricing,
   normalizeCardLinkProvider,
 } from '@/lib/card-links/pricing';
+import { calculateSmartInstallmentPlan } from '@/lib/card-links/smart-installment-math';
 
 function fmtBrl(v: number | null | undefined): string {
   return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(v || 0));
@@ -26,11 +27,25 @@ function parseMoney(str: string): number {
 
 const STATUS_BADGE: Record<string, { label: string; color: string; bg: string; border: string }> = {
   PENDING: { label: 'Aguardando pagamento', color: '#b45309', bg: '#fffbeb', border: '#fcd34d' },
-  PAID: { label: 'Pago no cartão', color: '#047857', bg: '#ecfdf5', border: '#a7f3d0' },
+  ACTIVE_RECURRING: { label: '⚡ Parcela Inteligente ativa', color: '#4338ca', bg: '#eef2ff', border: '#c7d2fe' },
+  OVERDUE_RECURRING: { label: '⚠️ Parcela Inteligente em atraso', color: '#b91c1c', bg: '#fef2f2', border: '#fca5a5' },
+  PAID: { label: 'Pago integralmente', color: '#047857', bg: '#ecfdf5', border: '#a7f3d0' },
   CANCELLED: { label: 'Cancelado', color: '#64748b', bg: '#f1f5f9', border: '#cbd5e1' },
   EXPIRED: { label: 'Expirado', color: '#64748b', bg: '#f1f5f9', border: '#cbd5e1' },
   REFUNDED: { label: 'Estornado', color: '#dc2626', bg: '#fef2f2', border: '#fecaca' },
   CHARGEBACK: { label: 'Contestação', color: '#dc2626', bg: '#fef2f2', border: '#fecaca' },
+};
+
+const CYCLE_STATUS_LABEL: Record<string, { label: string; color: string; bg: string }> = {
+  SCHEDULED: { label: 'Agendada', color: '#475569', bg: '#f1f5f9' },
+  CONFIRMED: { label: 'Confirmada', color: '#047857', bg: '#ecfdf5' },
+  RECEIVED: { label: 'Liquidada', color: '#047857', bg: '#dcfce7' },
+  OVERDUE: { label: 'Vencida / Falhou', color: '#b91c1c', bg: '#fef2f2' },
+  DUNNING_REQUESTED: { label: 'Negativação Serasa', color: '#9a3412', bg: '#ffedd5' },
+  DUNNING_RECEIVED: { label: 'Recuperada', color: '#047857', bg: '#dcfce7' },
+  REFUNDED: { label: 'Estornada', color: '#dc2626', bg: '#fef2f2' },
+  CHARGEBACK: { label: 'Chargeback', color: '#dc2626', bg: '#fef2f2' },
+  CANCELLED: { label: 'Cancelada', color: '#64748b', bg: '#f1f5f9' },
 };
 
 export default function CartaoLinkClinicPage() {
@@ -38,7 +53,10 @@ export default function CartaoLinkClinicPage() {
   const [links, setLinks] = useState<any[]>([]);
   const [stats, setStats] = useState<any>(null);
   const [pricingConfig, setPricingConfig] = useState<any>(null);
+  const [smartConfig, setSmartConfig] = useState<any>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [expandedSmartId, setExpandedSmartId] = useState<string | null>(null);
 
   // Formulário de criação
   const [patientNome, setPatientNome] = useState('');
@@ -48,6 +66,9 @@ export default function CartaoLinkClinicPage() {
   const [descricao, setDescricao] = useState('');
   const [valorStr, setValorStr] = useState('');
   const [maxInstallments, setMaxInstallments] = useState(18);
+  const [smartEnabled, setSmartEnabled] = useState(false);
+  const [smartMaxCycles, setSmartMaxCycles] = useState(12);
+  const smartInitRef = React.useRef(false);
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [createdResult, setCreatedResult] = useState<{
@@ -55,6 +76,8 @@ export default function CartaoLinkClinicPage() {
     whatsappUrl: string;
     netAmount: number;
     maxInstallments: number;
+    smartEnabled: boolean;
+    smartMaxCycles: number | null;
   } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -70,6 +93,16 @@ export default function CartaoLinkClinicPage() {
         setLinks(d.links || []);
         setStats(d.stats || null);
         setPricingConfig(d.pricingConfig || null);
+        setSmartConfig(d.smartInstallmentConfig || null);
+        if (d.smartInstallmentConfig && !smartInitRef.current) {
+          smartInitRef.current = true;
+          setSmartEnabled(
+            Boolean(
+              d.smartInstallmentConfig.available && d.smartInstallmentConfig.clinicDefaultEnabled
+            )
+          );
+          setSmartMaxCycles(Number(d.smartInstallmentConfig.clinicDefaultMaxCycles || 12));
+        }
         if (d.pricingConfig?.maxInstallments) {
           const allowed = Number(d.pricingConfig.maxInstallments);
           setMaxInstallments(prev => (prev > allowed ? allowed : allowed));
@@ -97,6 +130,18 @@ export default function CartaoLinkClinicPage() {
     maxInstallments,
     monthlyInterestEstimatePercent: Number(pricingConfig?.monthlyInterestEstimatePercent ?? 2.49),
   });
+
+  const smartPreview =
+    smartEnabled && netAmountNum >= 50
+      ? calculateSmartInstallmentPlan({
+          netTotalAmount: netAmountNum,
+          cycles: smartMaxCycles,
+          feePassThrough: pricingConfig?.feePassThrough ?? true,
+          gatewayMonthlyFeePercent: Number(smartConfig?.monthlyFeePercent ?? 2.99),
+          gatewayFixedFeeBrl: 0.49,
+          benaveraTakeRatePercent: Number(pricingConfig?.benaveraTakeRatePercent ?? 0),
+        })
+      : null;
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -129,6 +174,8 @@ export default function CartaoLinkClinicPage() {
           descricao: descricao.trim(),
           netAmount: netAmountNum,
           maxInstallments,
+          smartInstallmentEnabled: Boolean(smartConfig?.available && smartEnabled),
+          smartInstallmentMaxCycles: smartEnabled ? smartMaxCycles : undefined,
         }),
       });
       const d = await res.json().catch(() => ({}));
@@ -142,6 +189,8 @@ export default function CartaoLinkClinicPage() {
         whatsappUrl: d.whatsappUrl,
         netAmount: d.pricing?.netAmount ?? netAmountNum,
         maxInstallments: d.pricing?.maxInstallments ?? maxInstallments,
+        smartEnabled: Boolean(d.link?.smart_installment_enabled),
+        smartMaxCycles: d.link?.smart_installment_max_cycles ?? null,
       });
       setPatientNome('');
       setPatientCpf('');
@@ -157,14 +206,28 @@ export default function CartaoLinkClinicPage() {
     }
   }
 
-  async function handleAction(id: string, action: 'sync' | 'cancel') {
-    setBusyId(`${action}:${id}`);
+  async function handleAction(
+    id: string,
+    action: 'sync' | 'cancel' | 'request_dunning',
+    extra?: Record<string, unknown>
+  ) {
+    setBusyId(`${action}:${extra?.cycleId || id}`);
+    setActionFeedback(null);
     try {
-      await fetch(`/api/card-links/${id}`, {
+      const res = await fetch(`/api/card-links/${id}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action, ...(extra || {}) }),
       });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setActionFeedback({ kind: 'err', text: d.error || 'Erro ao executar ação.' });
+      } else if (action === 'request_dunning') {
+        setActionFeedback({
+          kind: 'ok',
+          text: `Negativação Serasa solicitada no Asaas (protocolo ${d.dunning?.id || 'registrado'}).`,
+        });
+      }
       await loadData();
     } finally {
       setBusyId(null);
@@ -264,7 +327,11 @@ export default function CartaoLinkClinicPage() {
           {createdResult && (
             <div style={{ background: '#ecfdf5', border: '1.5px solid #10b981', borderRadius: '12px', padding: '16px', marginBottom: '18px' }}>
               <div style={{ fontSize: '14px', fontWeight: 800, color: '#065f46', marginBottom: '6px' }}>
-                ✅ Link criado! Valor líquido garantido: {fmtBrl(createdResult.netAmount)} (até {createdResult.maxInstallments}x)
+                ✅ Link criado! Valor líquido garantido: {fmtBrl(createdResult.netAmount)} (até {createdResult.maxInstallments}x
+                {createdResult.smartEnabled && createdResult.smartMaxCycles
+                  ? ` · ⚡ Parcela Inteligente até ${createdResult.smartMaxCycles}x`
+                  : ''}
+                )
               </div>
               <div style={{ background: '#fff', border: '1px solid #a7f3d0', borderRadius: '8px', padding: '8px 10px', fontSize: '12px', fontFamily: 'monospace', color: '#047857', wordBreak: 'break-all', marginBottom: '10px' }}>
                 {createdResult.publicUrl}
@@ -343,6 +410,64 @@ export default function CartaoLinkClinicPage() {
             </div>
           </div>
 
+          {/* Toggle Opcional: Cartão em Parcela Inteligente (Asaas Recorrente sem ocupar limite total) */}
+          <div
+            style={{
+              marginBottom: '16px',
+              padding: '14px 16px',
+              borderRadius: '12px',
+              border: `1.5px solid ${smartEnabled ? '#6366f1' : '#e2e8f0'}`,
+              background: smartEnabled ? '#eef2ff' : '#f8fafc',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '10px', flexWrap: 'wrap' }}>
+              <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', cursor: smartConfig?.available ? 'pointer' : 'not-allowed', flex: 1 }}>
+                <input
+                  type="checkbox"
+                  checked={smartEnabled}
+                  disabled={!smartConfig?.available}
+                  onChange={e => setSmartEnabled(e.target.checked)}
+                  style={{ width: 18, height: 18, marginTop: '2px', accentColor: '#4f46e5' }}
+                />
+                <div>
+                  <div style={{ fontSize: '13.5px', fontWeight: 800, color: '#1e1b4b' }}>
+                    ⚡ Habilitar Cartão em Parcela Inteligente neste link (opcional)
+                  </div>
+                  <div style={{ fontSize: '12px', color: '#475569', marginTop: '2px', lineHeight: 1.45 }}>
+                    Cobrança recorrente mensal no cartão via <strong>Asaas</strong> sem ocupar o limite total do paciente, com <strong>Termo de Confissão de Dívida (CPF + IP + SHA-256)</strong> e negativação Serasa em atraso.
+                  </div>
+                </div>
+              </label>
+              {!smartConfig?.available && (
+                <span style={{ fontSize: '11px', fontWeight: 700, padding: '3px 8px', borderRadius: '99px', background: '#fffbeb', color: '#b45309', border: '1px solid #fcd34d' }}>
+                  {smartConfig?.globalEnabled === false ? 'Desativado no Admin' : 'Configurar ASAAS_API_KEY'}
+                </span>
+              )}
+            </div>
+
+            {smartEnabled && smartConfig?.available && (
+              <div style={{ marginTop: '12px', paddingTop: '12px', borderTop: '1px solid #c7d2fe', display: 'grid', gridTemplateColumns: 'minmax(180px, 220px) 1fr', gap: '12px', alignItems: 'center' }}>
+                <div>
+                  <label style={{ ...labelStyle, color: '#312e81' }}>Parcelas recorrentes (até)</label>
+                  <select
+                    value={smartMaxCycles}
+                    onChange={e => setSmartMaxCycles(Number(e.target.value))}
+                    style={{ ...inputStyle, borderColor: '#818cf8' }}
+                  >
+                    {[2, 3, 4, 6, 8, 10, 12, 15, 18, 24]
+                      .filter(n => n <= Number(smartConfig?.maxCycles || 12))
+                      .map(n => (
+                        <option key={n} value={n}>Até {n}x mensais (sem limite total)</option>
+                      ))}
+                  </select>
+                </div>
+                <div style={{ fontSize: '11.5px', color: '#312e81', lineHeight: 1.45 }}>
+                  <strong>Atenção ao fluxo de caixa:</strong> nesta modalidade o recebimento acontece <strong>mês a mês</strong> conforme cada parcela é cobrada no cartão (com opção de antecipar cada parcela capturada no Asaas). Você também pode definir seu padrão em <a href="/configuracoes" style={{ color: '#4338ca', fontWeight: 700 }}>Configurações</a>.
+                </div>
+              </div>
+            )}
+          </div>
+
           <button
             type="submit"
             disabled={creating}
@@ -409,8 +534,27 @@ export default function CartaoLinkClinicPage() {
               Digite o valor líquido ao lado para visualizar a simulação de parcelas.
             </p>
           )}
+          {smartPreview && (
+            <div style={{ marginTop: '14px', padding: '12px 14px', borderRadius: '12px', background: 'rgba(99, 102, 241, 0.22)', border: '1px solid rgba(165, 180, 252, 0.4)' }}>
+              <div style={{ fontSize: '11px', fontWeight: 800, color: '#c7d2fe', textTransform: 'uppercase', marginBottom: '4px' }}>
+                ⚡ Preview Parcela Inteligente ({smartPreview.cycles}x sem limite total)
+              </div>
+              <div style={{ fontSize: '18px', fontWeight: 900, color: '#fff' }}>
+                {smartPreview.cycles}x de {fmtBrl(smartPreview.cycleGrossAmount)}/mês
+              </div>
+              <div style={{ fontSize: '11.5px', color: 'rgba(255,255,255,0.78)', marginTop: '3px' }}>
+                Clínica recebe {fmtBrl(smartPreview.cycleNetClinicAmount)} líquidos por mês ({fmtBrl(smartPreview.netTotalAmount)} no total) · Termo de Confissão de Dívida obrigatório.
+              </div>
+            </div>
+          )}
         </div>
       </div>
+
+      {actionFeedback && (
+        <div style={{ marginBottom: '16px', padding: '12px 16px', borderRadius: '10px', fontSize: '13px', fontWeight: 600, background: actionFeedback.kind === 'ok' ? '#ecfdf5' : '#fef2f2', color: actionFeedback.kind === 'ok' ? '#065f46' : '#991b1b', border: `1px solid ${actionFeedback.kind === 'ok' ? '#a7f3d0' : '#fecaca'}` }}>
+          {actionFeedback.text}
+        </div>
+      )}
 
       {/* Lista de links gerados */}
       <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '16px', padding: '22px' }}>
@@ -444,8 +588,18 @@ export default function CartaoLinkClinicPage() {
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                         <span style={{ fontSize: '15px', fontWeight: 800, color: '#1c1d4c' }}>{item.patient_nome}</span>
                         <span style={{ padding: '2px 9px', borderRadius: '16px', fontSize: '11px', fontWeight: 700, color: badge.color, background: badge.bg, border: `1px solid ${badge.border}` }}>
-                          {badge.label}{item.paid_installments ? ` (${item.paid_installments}x)` : ''}
+                          {badge.label}
+                          {item.payment_mode === 'SMART_INSTALLMENT' && item.smart_cycles_total
+                            ? ` (${item.smart_cycles_paid || 0}/${item.smart_cycles_total} pagas)`
+                            : item.paid_installments
+                              ? ` (${item.paid_installments}x)`
+                              : ''}
                         </span>
+                        {item.smart_installment_enabled && item.payment_mode !== 'SMART_INSTALLMENT' && (
+                          <span style={{ padding: '2px 8px', borderRadius: '16px', fontSize: '10.5px', fontWeight: 700, color: '#4338ca', background: '#eef2ff', border: '1px solid #c7d2fe' }}>
+                            ⚡ Parcela Inteligente habilitada (até {item.smart_installment_max_cycles}x)
+                          </span>
+                        )}
                         {item.status === 'PAID' && (
                           <span style={{ padding: '2px 9px', borderRadius: '16px', fontSize: '11px', fontWeight: 700, color: item.payout_status === 'PAID_OUT' ? '#047857' : '#4338ca', background: item.payout_status === 'PAID_OUT' ? '#dcfce7' : '#eef2ff' }}>
                             {item.payout_status === 'PAID_OUT' ? '✓ Repasse PIX pago' : '⏳ Repasse PIX agendado'}
@@ -498,6 +652,25 @@ export default function CartaoLinkClinicPage() {
                         </button>
                       </>
                     )}
+                    {item.payment_mode === 'SMART_INSTALLMENT' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setExpandedSmartId(expandedSmartId === item.id ? null : item.id)}
+                          style={{ padding: '7px 12px', background: '#eef2ff', color: '#3730a3', border: '1px solid #c7d2fe', borderRadius: '7px', fontSize: '12px', fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}
+                        >
+                          {expandedSmartId === item.id ? '▲ Ocultar parcelas' : `⚡ Ver ${item.smart_cycles?.length || item.smart_cycles_total || 0} parcelas & Termo`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAction(item.id, 'sync')}
+                          disabled={busyId === `sync:${item.id}`}
+                          style={{ padding: '7px 12px', background: '#fff', color: '#334155', border: '1px solid #cbd5e1', borderRadius: '7px', fontSize: '12px', fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}
+                        >
+                          {busyId === `sync:${item.id}` ? 'Sincronizando…' : '↻ Sincronizar ciclos'}
+                        </button>
+                      </>
+                    )}
                     {item.status === 'PAID' && item.paid_at && (
                       <span style={{ fontSize: '12px', color: '#065f46', fontWeight: 600 }}>
                         ✓ Pago em {fmtDateTime(item.paid_at)}
@@ -505,6 +678,50 @@ export default function CartaoLinkClinicPage() {
                       </span>
                     )}
                   </div>
+
+                  {item.payment_mode === 'SMART_INSTALLMENT' && expandedSmartId === item.id && (
+                    <div style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px solid #e2e8f0' }}>
+                      {item.smart_contract_hash && (
+                        <div style={{ marginBottom: '10px', padding: '8px 12px', borderRadius: '8px', background: '#f8fafc', border: '1px solid #e2e8f0', fontSize: '11.5px', color: '#334155' }}>
+                          <strong>🛡 Termo de Confissão de Dívida assinado eletronicamente</strong> ({item.smart_contract_version || 'v1.0'}) · Aceite: {fmtDateTime(item.smart_contract_accepted_at)} · SHA-256: <code>{String(item.smart_contract_hash).slice(0, 20)}…</code>
+                        </div>
+                      )}
+                      <div style={{ display: 'grid', gap: '6px' }}>
+                        {(item.smart_cycles || []).map((cy: any) => {
+                          const cb = CYCLE_STATUS_LABEL[cy.status] || CYCLE_STATUS_LABEL.SCHEDULED;
+                          const isOverdue = cy.status === 'OVERDUE';
+                          return (
+                            <div key={cy.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', padding: '8px 12px', borderRadius: '8px', background: '#fff', border: '1px solid #e2e8f0', fontSize: '12px' }}>
+                              <div>
+                                <strong>Parcela {cy.cycle_number}/{cy.total_cycles}</strong> · Venc. {cy.due_date} ·{' '}
+                                <span style={{ padding: '2px 7px', borderRadius: '99px', fontSize: '11px', fontWeight: 700, color: cb.color, background: cb.bg }}>
+                                  {cb.label}
+                                </span>
+                                {cy.dunning_id && (
+                                  <span style={{ marginLeft: '6px', fontSize: '11px', color: '#9a3412', fontWeight: 700 }}>
+                                    · Serasa #{cy.dunning_id} ({cy.dunning_status})
+                                  </span>
+                                )}
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                <span style={{ fontWeight: 800, color: '#047857' }}>Líq. {fmtBrl(cy.net_clinic_amount)}</span>
+                                {isOverdue && !cy.dunning_id && smartConfig?.dunningEnabled && (
+                                  <button
+                                    type="button"
+                                    disabled={busyId === `request_dunning:${cy.id}`}
+                                    onClick={() => handleAction(item.id, 'request_dunning', { cycleId: cy.id, dunningType: 'CREDIT_BUREAU' })}
+                                    style={{ padding: '5px 10px', background: '#dc2626', color: '#fff', border: 'none', borderRadius: '6px', fontSize: '11px', fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}
+                                  >
+                                    {busyId === `request_dunning:${cy.id}` ? 'Enviando…' : '⚖ Negativar no Serasa'}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })}

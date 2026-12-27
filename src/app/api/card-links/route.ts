@@ -17,6 +17,10 @@ import {
   getProvidersAvailability,
 } from '@/lib/card-links/service';
 import { resolveConfiguredProvider } from '@/lib/card-links/providers';
+import {
+  ensureSmartInstallmentSchema,
+  isAsaasSmartConfigured,
+} from '@/lib/card-links/smart-installment';
 
 export async function GET(request: NextRequest) {
   const session = await getSession();
@@ -29,11 +33,12 @@ export async function GET(request: NextRequest) {
   }
 
   try {
+    await ensureSmartInstallmentSchema();
     const sp = request.nextUrl.searchParams;
     const statusFilter = (sp.get('status') || '').trim().toUpperCase() || null;
     const clinicFilter = staff ? (sp.get('clinicId') || '').trim() || null : clinicId;
 
-    const [settings, rows, aggRows, clinicsList] = await Promise.all([
+    const [settings, rows, aggRows, clinicsList, currentClinicRows] = await Promise.all([
       getCardLinkSettings(),
       sql`
         SELECT l.*, c.nome_fantasia AS clinic_nome, c.chave_pix AS clinic_chave_pix, c.banco AS clinic_banco
@@ -55,14 +60,49 @@ export async function GET(request: NextRequest) {
           COUNT(*) FILTER (WHERE status = 'PAID' AND payout_status = 'PENDING_PAYOUT')::int AS pending_payout_count,
           COALESCE(SUM(net_amount) FILTER (WHERE status = 'PAID' AND payout_status = 'PENDING_PAYOUT'), 0) AS pending_payout_net,
           COUNT(*) FILTER (WHERE status = 'PAID' AND payout_status = 'PAID_OUT')::int AS paid_out_count,
-          COALESCE(SUM(net_amount) FILTER (WHERE status = 'PAID' AND payout_status = 'PAID_OUT'), 0) AS paid_out_net
+          COALESCE(SUM(net_amount) FILTER (WHERE status = 'PAID' AND payout_status = 'PAID_OUT'), 0) AS paid_out_net,
+          COUNT(*) FILTER (WHERE payment_mode = 'SMART_INSTALLMENT' AND status IN ('ACTIVE_RECURRING', 'OVERDUE_RECURRING', 'PAID'))::int AS smart_active_count,
+          COUNT(*) FILTER (WHERE payment_mode = 'SMART_INSTALLMENT' AND status = 'OVERDUE_RECURRING')::int AS smart_overdue_count
         FROM card_payment_links
         WHERE (${clinicFilter}::uuid IS NULL OR clinic_id = ${clinicFilter}::uuid)
       `,
       staff
         ? sql`SELECT id, nome_fantasia FROM clinics WHERE ativo = true ORDER BY nome_fantasia ASC LIMIT 200`
         : Promise.resolve([]),
+      clinicFilter
+        ? sql`
+            SELECT smart_installment_default_enabled, smart_installment_default_max_cycles
+            FROM clinics WHERE id = ${clinicFilter}::uuid LIMIT 1
+          `
+        : Promise.resolve([]),
     ]);
+
+    // Carrega ciclos das cobranças em Parcela Inteligente em uma única query batch (sem N+1)
+    const smartLinkIds = rows
+      .filter((r: any) => String(r.payment_mode || '') === 'SMART_INSTALLMENT')
+      .map((r: any) => String(r.id));
+    const cyclesByLinkId = new Map<string, any[]>();
+    if (smartLinkIds.length > 0) {
+      const cycleRows = await sql`
+        SELECT *
+        FROM card_smart_installment_cycles
+        WHERE card_link_id = ANY(${smartLinkIds}::uuid[])
+        ORDER BY cycle_number ASC
+      `;
+      for (const cy of cycleRows) {
+        const lid = String(cy.card_link_id);
+        const list = cyclesByLinkId.get(lid) || [];
+        list.push({
+          ...cy,
+          cycle_number: Number(cy.cycle_number),
+          total_cycles: Number(cy.total_cycles),
+          amount: Number(cy.amount || 0),
+          net_clinic_amount: Number(cy.net_clinic_amount || 0),
+          due_date: cy.due_date ? String(cy.due_date).slice(0, 10) : '',
+        });
+        cyclesByLinkId.set(lid, list);
+      }
+    }
 
     const baseUrl = getBaseUrl();
     const activeProvider = resolveConfiguredProvider(settings.active_provider, settings);
@@ -77,6 +117,16 @@ export async function GET(request: NextRequest) {
         gateway_fee_estimated: Number(r.gateway_fee_estimated || 0),
         benavera_fee_amount: Number(r.benavera_fee_amount || 0),
         paid_amount: r.paid_amount ? Number(r.paid_amount) : null,
+        smart_installment_enabled: Boolean(r.smart_installment_enabled),
+        smart_installment_max_cycles: r.smart_installment_max_cycles
+          ? Number(r.smart_installment_max_cycles)
+          : null,
+        payment_mode: String(r.payment_mode || 'STANDARD'),
+        smart_cycles_total: r.smart_cycles_total ? Number(r.smart_cycles_total) : null,
+        smart_cycles_paid: Number(r.smart_cycles_paid || 0),
+        smart_cycle_amount: r.smart_cycle_amount ? Number(r.smart_cycle_amount) : null,
+        smart_next_due_date: r.smart_next_due_date ? String(r.smart_next_due_date).slice(0, 10) : null,
+        smart_cycles: cyclesByLinkId.get(String(r.id)) || [],
         public_url: publicUrl,
         whatsapp_url: buildCardLinkWhatsAppUrl({
           phone: r.patient_celular,
@@ -102,7 +152,14 @@ export async function GET(request: NextRequest) {
       pendingPayoutNet: Number(agg.pending_payout_net || 0),
       paidOutCount: Number(agg.paid_out_count || 0),
       paidOutNet: Number(agg.paid_out_net || 0),
+      smartActiveCount: Number(agg.smart_active_count || 0),
+      smartOverdueCount: Number(agg.smart_overdue_count || 0),
     };
+
+    const clinicPref = currentClinicRows[0];
+    const smartGlobalEnabled = Boolean(settings.smart_installment_enabled ?? true);
+    const smartGlobalMaxCycles = Number(settings.smart_installment_max_cycles ?? 12);
+    const asaasSmartReady = isAsaasSmartConfigured();
 
     return NextResponse.json(
       {
@@ -130,6 +187,21 @@ export async function GET(request: NextRequest) {
           benaveraTakeRatePercent: settings.benavera_take_rate_percent,
           monthlyInterestEstimatePercent: settings.monthly_interest_estimate_percent,
           settlementLabel: activeMeta?.settlementLabel || 'Conforme intermediadora',
+        },
+        smartInstallmentConfig: {
+          globalEnabled: smartGlobalEnabled,
+          asaasConfigured: asaasSmartReady,
+          available: smartGlobalEnabled && asaasSmartReady,
+          maxCycles: smartGlobalMaxCycles,
+          monthlyFeePercent: Number(settings.smart_installment_monthly_fee_percent ?? 2.99),
+          finePercent: Number(settings.smart_installment_fine_percent ?? 2.0),
+          interestMonthlyPercent: Number(settings.smart_installment_interest_monthly_percent ?? 1.0),
+          dunningEnabled: Boolean(settings.smart_installment_dunning_enabled ?? true),
+          clinicDefaultEnabled: Boolean(clinicPref?.smart_installment_default_enabled ?? false),
+          clinicDefaultMaxCycles: Math.min(
+            smartGlobalMaxCycles,
+            Number(clinicPref?.smart_installment_default_max_cycles ?? 12)
+          ),
         },
         providersAvailability: staff ? getProvidersAvailability(settings) : undefined,
       },
@@ -182,6 +254,13 @@ export async function POST(request: NextRequest) {
       providerOverride:
         staff && body.provider ? normalizeCardLinkProvider(body.provider) : undefined,
       expiresInDays: body.expiresInDays ? Number(body.expiresInDays) : 7,
+      smartInstallmentEnabled:
+        typeof body.smartInstallmentEnabled === 'boolean'
+          ? body.smartInstallmentEnabled
+          : undefined,
+      smartInstallmentMaxCycles: body.smartInstallmentMaxCycles
+        ? Number(body.smartInstallmentMaxCycles)
+        : undefined,
     });
 
     return NextResponse.json(

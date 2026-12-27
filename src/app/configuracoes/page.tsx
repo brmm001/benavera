@@ -22,7 +22,18 @@ export default function ConfiguracoesPage() {
     conta: '',
     notifWhatsapp: true,
     notifEmail: true,
+    smartInstallmentDefaultEnabled: false,
+    smartInstallmentDefaultMaxCycles: 12,
   });
+  const [smartGlobal, setSmartGlobal] = useState<{
+    enabled: boolean;
+    maxCycles: number;
+    monthlyFeePercent: number;
+    finePercent: number;
+    interestMonthlyPercent: number;
+    dunningEnabled: boolean;
+    asaasConfigured: boolean;
+  } | null>(null);
 
   useEffect(() => {
     async function loadSettings() {
@@ -34,7 +45,10 @@ export default function ConfiguracoesPage() {
           throw new Error(data.error || 'Erro ao carregar configurações.');
         }
         if (data.clinic) {
-          setClinicData(data.clinic);
+          setClinicData(prev => ({ ...prev, ...data.clinic }));
+        }
+        if (data.smartInstallmentGlobal) {
+          setSmartGlobal(data.smartInstallmentGlobal);
         }
       } catch (err: any) {
         setError(err.message || 'Erro ao carregar configurações.');
@@ -227,6 +241,76 @@ export default function ConfiguracoesPage() {
                 placeholder="00000-0"
                 style={{ width: '100%', padding: '10px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '14px', boxSizing: 'border-box' }}
               />
+            </div>
+          </div>
+        </div>
+
+        {/* Cartão em Parcela Inteligente (Preferência Padrão da Clínica) */}
+        <div style={{ backgroundColor: '#fff', borderRadius: '12px', border: '1.5px solid #c7d2fe', padding: '24px', marginBottom: '24px', boxShadow: '0 2px 8px rgba(79,70,229,0.05)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '8px' }}>
+            <h2 style={{ fontSize: '16px', fontWeight: '800', color: '#1e1b4b', margin: 0 }}>
+              ⚡ Cartão em Parcela Inteligente (Recorrente sem ocupar limite total)
+            </h2>
+            <span style={{
+              fontSize: '11px',
+              fontWeight: 800,
+              padding: '3px 10px',
+              borderRadius: '99px',
+              background: smartGlobal?.enabled && smartGlobal?.asaasConfigured ? '#ecfdf5' : '#fffbeb',
+              color: smartGlobal?.enabled && smartGlobal?.asaasConfigured ? '#047857' : '#b45309',
+              border: `1px solid ${smartGlobal?.enabled && smartGlobal?.asaasConfigured ? '#a7f3d0' : '#fcd34d'}`,
+            }}>
+              {!smartGlobal
+                ? 'Verificando…'
+                : !smartGlobal.enabled
+                  ? 'Desativado no Admin'
+                  : smartGlobal.asaasConfigured
+                    ? 'Asaas Conectado'
+                    : 'Aguardando ASAAS_API_KEY'}
+            </span>
+          </div>
+          <p style={{ fontSize: '13px', color: '#475569', margin: '0 0 14px', lineHeight: 1.55 }}>
+            Permite que o paciente pague o tratamento em parcelas mensais recorrentes no cartão de crédito <strong>consumindo apenas o limite da parcela do mês</strong> (sem travar o limite total). Você sempre poderá ligar ou desligar individualmente ao gerar cada novo link em <strong>Cartão Link</strong>.
+          </p>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', cursor: 'pointer', padding: '12px 14px', borderRadius: '10px', background: clinicData.smartInstallmentDefaultEnabled ? '#eef2ff' : '#f8fafc', border: `1px solid ${clinicData.smartInstallmentDefaultEnabled ? '#818cf8' : '#e2e8f0'}` }}>
+              <input
+                type="checkbox"
+                checked={clinicData.smartInstallmentDefaultEnabled}
+                onChange={(e) => setClinicData({ ...clinicData, smartInstallmentDefaultEnabled: e.target.checked })}
+                style={{ width: 18, height: 18, marginTop: '2px', accentColor: '#4f46e5' }}
+              />
+              <div>
+                <div style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a' }}>
+                  Deixar Parcela Inteligente habilitada por padrão ao criar novos links
+                </div>
+                <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
+                  Se desmarcado, novos links continuam usando apenas cartão tradicional + PIX (e você poderá ativar a Parcela Inteligente manualmente quando desejar).
+                </div>
+              </div>
+            </label>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(200px, 280px) 1fr', gap: '16px', alignItems: 'center' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: '700', color: '#475569', marginBottom: '4px' }}>
+                  Máximo de parcelas recorrentes padrão
+                </label>
+                <select
+                  value={clinicData.smartInstallmentDefaultMaxCycles}
+                  onChange={(e) => setClinicData({ ...clinicData, smartInstallmentDefaultMaxCycles: Number(e.target.value) })}
+                  style={{ width: '100%', padding: '10px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '14px', boxSizing: 'border-box', background: '#fff' }}
+                >
+                  {[2, 3, 4, 6, 8, 10, 12, 15, 18, 24]
+                    .filter(n => n <= (smartGlobal?.maxCycles || 12))
+                    .map(n => (
+                      <option key={n} value={n}>Até {n}x mensais recorrentes</option>
+                    ))}
+                </select>
+              </div>
+              <div style={{ fontSize: '12px', color: '#475569', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '10px 12px', lineHeight: 1.5 }}>
+                <strong>Blindagem jurídica e fluxo financeiro:</strong> o paciente assina eletronicamente o <strong>Termo de Confissão de Dívida</strong> (CPF + IP + SHA-256), a cobrança é lançada mês a mês (sem antecipação de parcelas futuras não capturadas) e parcelas em atraso podem ser enviadas à <strong>negativação Serasa via Asaas</strong> (multa {smartGlobal?.finePercent ?? 2}% + juros {smartGlobal?.interestMonthlyPercent ?? 1}% a.m.).
+              </div>
             </div>
           </div>
         </div>

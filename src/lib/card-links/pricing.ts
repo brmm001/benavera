@@ -3,8 +3,12 @@
 
 export type CardLinkProvider = 'infinitepay' | 'mercadopago' | 'asaas';
 
+export type CardLinkPaymentMode = 'STANDARD' | 'SMART_INSTALLMENT';
+
 export type CardLinkStatus =
   | 'PENDING'
+  | 'ACTIVE_RECURRING'
+  | 'OVERDUE_RECURRING'
   | 'PAID'
   | 'CANCELLED'
   | 'EXPIRED'
@@ -79,6 +83,13 @@ export interface CardLinkSettingsDTO {
   infinitepay_handle: string | null;
   mercadopago_public_key?: string | null;
   allow_free_plan: boolean;
+  smart_installment_enabled?: boolean;
+  smart_installment_max_cycles?: number;
+  smart_installment_monthly_fee_percent?: number;
+  smart_installment_fine_percent?: number;
+  smart_installment_interest_monthly_percent?: number;
+  smart_installment_auto_anticipate_cycle?: boolean;
+  smart_installment_dunning_enabled?: boolean;
   updated_at?: string | null;
 }
 

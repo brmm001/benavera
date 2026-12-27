@@ -15,6 +15,7 @@ import {
   getCardLinkSettings,
 } from '@/lib/card-links/service';
 import { parseSplitExternalReference } from '@/lib/card-links/split';
+import { applyAsaasSmartWebhookPayment } from '@/lib/card-links/smart-installment';
 import { sql } from '@/lib/benavera-db';
 
 export async function POST(
@@ -153,7 +154,26 @@ export async function POST(
       }
 
       const payment = (body.payment && typeof body.payment === 'object' ? body.payment : {}) as Record<string, any>;
+      const paymentId = payment.id ? String(payment.id) : '';
+      const subscriptionId = payment.subscription ? String(payment.subscription) : null;
       let orderNsu = String(payment.externalReference || '').trim();
+
+      // 3A. Cobrança recorrente de Cartão em Parcela Inteligente (Asaas Subscription)
+      if ((subscriptionId || orderNsu.startsWith('bvsmart_')) && paymentId) {
+        const smartRes = await applyAsaasSmartWebhookPayment({
+          asaasSubscriptionId: subscriptionId,
+          asaasPaymentId: paymentId,
+          externalReference: orderNsu || null,
+          status: String(payment.status || ''),
+          value: Number(payment.value || 0) > 0 ? Number(payment.value) : null,
+          dueDate: payment.dueDate ? String(payment.dueDate).slice(0, 10) : null,
+          invoiceUrl: typeof payment.invoiceUrl === 'string' ? payment.invoiceUrl : null,
+          rawPayload: body,
+        });
+        if (smartRes.matched) {
+          return NextResponse.json({ received: true, smartInstallment: true, ...smartRes });
+        }
+      }
 
       if (!orderNsu && payment.paymentLink) {
         const lookup = await sql`

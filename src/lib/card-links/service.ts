@@ -29,6 +29,13 @@ import {
   type SplitCardPart,
   type SplitPaymentState,
 } from './split';
+import {
+  calculateSmartInstallmentOptions,
+  ensureSmartInstallmentSchema,
+  SMART_MAX_CYCLES_LIMIT,
+  SMART_MIN_CYCLES,
+  syncSmartInstallmentLinkById,
+} from './smart-installment';
 import { getMpPayment } from '@/lib/mercadopago';
 
 const DEFAULT_SETTINGS: CardLinkSettingsDTO = {
@@ -42,6 +49,13 @@ const DEFAULT_SETTINGS: CardLinkSettingsDTO = {
   infinitepay_handle: null,
   mercadopago_public_key: null,
   allow_free_plan: true,
+  smart_installment_enabled: true,
+  smart_installment_max_cycles: 12,
+  smart_installment_monthly_fee_percent: 2.99,
+  smart_installment_fine_percent: 2.0,
+  smart_installment_interest_monthly_percent: 1.0,
+  smart_installment_auto_anticipate_cycle: false,
+  smart_installment_dunning_enabled: true,
   updated_at: null,
 };
 
@@ -53,6 +67,7 @@ export function resolveEffectiveMpPublicKey(settings?: CardLinkSettingsDTO | nul
 
 export async function getCardLinkSettings(): Promise<CardLinkSettingsDTO> {
   try {
+    await ensureSmartInstallmentSchema();
     const rows = await sql`SELECT * FROM card_link_settings WHERE id = 1 LIMIT 1`;
     const r = rows[0];
     if (!r) return DEFAULT_SETTINGS;
@@ -67,6 +82,20 @@ export async function getCardLinkSettings(): Promise<CardLinkSettingsDTO> {
       infinitepay_handle: r.infinitepay_handle ? String(r.infinitepay_handle).trim() : null,
       mercadopago_public_key: r.mercadopago_public_key ? String(r.mercadopago_public_key).trim() : null,
       allow_free_plan: Boolean(r.allow_free_plan ?? true),
+      smart_installment_enabled: Boolean(r.smart_installment_enabled ?? true),
+      smart_installment_max_cycles: Math.max(
+        SMART_MIN_CYCLES,
+        Math.min(SMART_MAX_CYCLES_LIMIT, Number(r.smart_installment_max_cycles ?? 12))
+      ),
+      smart_installment_monthly_fee_percent: Number(r.smart_installment_monthly_fee_percent ?? 2.99),
+      smart_installment_fine_percent: Number(r.smart_installment_fine_percent ?? 2.0),
+      smart_installment_interest_monthly_percent: Number(
+        r.smart_installment_interest_monthly_percent ?? 1.0
+      ),
+      smart_installment_auto_anticipate_cycle: Boolean(
+        r.smart_installment_auto_anticipate_cycle ?? false
+      ),
+      smart_installment_dunning_enabled: Boolean(r.smart_installment_dunning_enabled ?? true),
       updated_at: r.updated_at ? String(r.updated_at) : null,
     };
   } catch (err) {
@@ -117,17 +146,65 @@ export async function updateCardLinkSettings(
       : (current.mercadopago_public_key ?? null);
   const nextAllowFree =
     typeof patch.allow_free_plan === 'boolean' ? patch.allow_free_plan : current.allow_free_plan;
+  const nextSmartEnabled =
+    typeof patch.smart_installment_enabled === 'boolean'
+      ? patch.smart_installment_enabled
+      : Boolean(current.smart_installment_enabled ?? true);
+  const nextSmartMaxCycles = Math.max(
+    SMART_MIN_CYCLES,
+    Math.min(
+      SMART_MAX_CYCLES_LIMIT,
+      Math.round(Number(patch.smart_installment_max_cycles ?? current.smart_installment_max_cycles ?? 12))
+    )
+  );
+  const nextSmartMonthlyFee = Math.max(
+    0,
+    Math.min(
+      25,
+      Number(patch.smart_installment_monthly_fee_percent ?? current.smart_installment_monthly_fee_percent ?? 2.99)
+    )
+  );
+  // Multa legal CDC limitada a 2%
+  const nextSmartFine = Math.max(
+    0,
+    Math.min(2, Number(patch.smart_installment_fine_percent ?? current.smart_installment_fine_percent ?? 2.0))
+  );
+  const nextSmartInterest = Math.max(
+    0,
+    Math.min(
+      2,
+      Number(
+        patch.smart_installment_interest_monthly_percent ??
+          current.smart_installment_interest_monthly_percent ??
+          1.0
+      )
+    )
+  );
+  const nextSmartAutoAnticipate =
+    typeof patch.smart_installment_auto_anticipate_cycle === 'boolean'
+      ? patch.smart_installment_auto_anticipate_cycle
+      : Boolean(current.smart_installment_auto_anticipate_cycle ?? false);
+  const nextSmartDunning =
+    typeof patch.smart_installment_dunning_enabled === 'boolean'
+      ? patch.smart_installment_dunning_enabled
+      : Boolean(current.smart_installment_dunning_enabled ?? true);
 
   await sql`
     INSERT INTO card_link_settings (
       id, active_provider, default_max_installments, fee_pass_through,
       mdr_percent, fixed_fee_brl, benavera_take_rate_percent,
       monthly_interest_estimate_percent, infinitepay_handle, mercadopago_public_key, allow_free_plan,
+      smart_installment_enabled, smart_installment_max_cycles, smart_installment_monthly_fee_percent,
+      smart_installment_fine_percent, smart_installment_interest_monthly_percent,
+      smart_installment_auto_anticipate_cycle, smart_installment_dunning_enabled,
       updated_by, updated_at
     ) VALUES (
       1, ${nextProvider}, ${nextMaxInstallments}, ${nextFeePassThrough},
       ${nextMdr}, ${nextFixed}, ${nextTakeRate},
       ${nextMonthlyEst}, ${nextHandle}, ${nextMpPublicKey}, ${nextAllowFree},
+      ${nextSmartEnabled}, ${nextSmartMaxCycles}, ${nextSmartMonthlyFee},
+      ${nextSmartFine}, ${nextSmartInterest},
+      ${nextSmartAutoAnticipate}, ${nextSmartDunning},
       ${updatedByUserId || null}::uuid, NOW()
     )
     ON CONFLICT (id) DO UPDATE SET
@@ -141,6 +218,13 @@ export async function updateCardLinkSettings(
       infinitepay_handle = EXCLUDED.infinitepay_handle,
       mercadopago_public_key = EXCLUDED.mercadopago_public_key,
       allow_free_plan = EXCLUDED.allow_free_plan,
+      smart_installment_enabled = EXCLUDED.smart_installment_enabled,
+      smart_installment_max_cycles = EXCLUDED.smart_installment_max_cycles,
+      smart_installment_monthly_fee_percent = EXCLUDED.smart_installment_monthly_fee_percent,
+      smart_installment_fine_percent = EXCLUDED.smart_installment_fine_percent,
+      smart_installment_interest_monthly_percent = EXCLUDED.smart_installment_interest_monthly_percent,
+      smart_installment_auto_anticipate_cycle = EXCLUDED.smart_installment_auto_anticipate_cycle,
+      smart_installment_dunning_enabled = EXCLUDED.smart_installment_dunning_enabled,
       updated_by = EXCLUDED.updated_by,
       updated_at = NOW()
   `;
@@ -167,6 +251,8 @@ export interface CreateCardPaymentLinkInput {
   feePassThrough?: boolean;
   providerOverride?: CardLinkProvider;
   expiresInDays?: number;
+  smartInstallmentEnabled?: boolean;
+  smartInstallmentMaxCycles?: number;
 }
 
 export async function createCardPaymentLink(input: CreateCardPaymentLinkInput) {
@@ -195,12 +281,39 @@ export async function createCardPaymentLink(input: CreateCardPaymentLinkInput) {
   }
 
   const clinicRows = await sql`
-    SELECT id, nome_fantasia, ativo FROM clinics WHERE id = ${input.clinicId}::uuid LIMIT 1
+    SELECT id, nome_fantasia, ativo, smart_installment_default_enabled, smart_installment_default_max_cycles
+    FROM clinics WHERE id = ${input.clinicId}::uuid LIMIT 1
   `;
   const clinic = clinicRows[0];
   if (!clinic || !clinic.ativo) {
     throw new Error('Clínica não encontrada ou inativa.');
   }
+
+  const globalSmartEnabled = Boolean(settings.smart_installment_enabled ?? true);
+  const globalSmartMaxCycles = Math.max(
+    SMART_MIN_CYCLES,
+    Math.min(SMART_MAX_CYCLES_LIMIT, Number(settings.smart_installment_max_cycles ?? 12))
+  );
+  const clinicDefaultSmart = Boolean(clinic.smart_installment_default_enabled ?? false);
+  const clinicDefaultCycles = Math.max(
+    SMART_MIN_CYCLES,
+    Math.min(globalSmartMaxCycles, Number(clinic.smart_installment_default_max_cycles ?? 12))
+  );
+
+  const smartEnabledForLink =
+    globalSmartEnabled &&
+    (typeof input.smartInstallmentEnabled === 'boolean'
+      ? input.smartInstallmentEnabled
+      : clinicDefaultSmart);
+  const smartMaxCyclesForLink = smartEnabledForLink
+    ? Math.max(
+        SMART_MIN_CYCLES,
+        Math.min(
+          globalSmartMaxCycles,
+          Math.round(Number(input.smartInstallmentMaxCycles ?? clinicDefaultCycles))
+        )
+      )
+    : null;
 
   const meta = getCardLinkProviderMeta(activeProvider);
   const feePassThrough =
@@ -239,12 +352,29 @@ export async function createCardPaymentLink(input: CreateCardPaymentLinkInput) {
     settings,
   });
 
+  const smartInstallmentOptions = smartEnabledForLink && smartMaxCyclesForLink
+    ? calculateSmartInstallmentOptions({
+        netTotalAmount: pricing.netAmount,
+        maxCycles: smartMaxCyclesForLink,
+        feePassThrough,
+        gatewayMonthlyFeePercent: Number(settings.smart_installment_monthly_fee_percent ?? 2.99),
+        gatewayFixedFeeBrl: 0.49,
+        benaveraTakeRatePercent: settings.benavera_take_rate_percent,
+      })
+    : [];
+
   const metadataJson = JSON.stringify({
     installmentPreview: pricing.installmentPreview,
     nativePassThrough: pricing.nativePassThrough,
     mdrPercentUsed:
       activeProvider === settings.active_provider ? settings.mdr_percent : meta.defaultMdrPercent,
     benaveraTakeRateUsed: settings.benavera_take_rate_percent,
+    smartInstallmentEnabled: smartEnabledForLink,
+    smartInstallmentMaxCycles: smartMaxCyclesForLink,
+    smartInstallmentOptions,
+    smartMonthlyFeePercentUsed: Number(settings.smart_installment_monthly_fee_percent ?? 2.99),
+    smartFinePercentUsed: Number(settings.smart_installment_fine_percent ?? 2.0),
+    smartInterestMonthlyPercentUsed: Number(settings.smart_installment_interest_monthly_percent ?? 1.0),
   });
 
   const inserted = await sql`
@@ -253,7 +383,8 @@ export async function createCardPaymentLink(input: CreateCardPaymentLinkInput) {
       provider, provider_order_nsu, provider_preference_id, checkout_url,
       patient_nome, patient_cpf, patient_email, patient_celular,
       descricao, net_amount, gross_amount, gateway_fee_estimated, benavera_fee_amount,
-      fee_pass_through, max_installments, status, payout_status, expires_at, metadata
+      fee_pass_through, max_installments, status, payout_status, expires_at, metadata,
+      smart_installment_enabled, smart_installment_max_cycles, payment_mode
     ) VALUES (
       ${code},
       ${input.clinicId}::uuid,
@@ -278,7 +409,10 @@ export async function createCardPaymentLink(input: CreateCardPaymentLinkInput) {
       'PENDING',
       'NOT_READY',
       ${expiresAt.toISOString()},
-      ${metadataJson}::jsonb
+      ${metadataJson}::jsonb,
+      ${smartEnabledForLink},
+      ${smartMaxCyclesForLink},
+      'STANDARD'
     )
     RETURNING *
   `;
@@ -455,6 +589,11 @@ export async function syncCardPaymentLinkById(id: string) {
 
   if (String(link.status) === 'PAID') {
     return { link, synced: false };
+  }
+
+  // Se o link foi ativado em Cartão em Parcela Inteligente (Asaas Recorrente), sincronizar todos os ciclos
+  if (String(link.payment_mode || '') === 'SMART_INSTALLMENT' && link.asaas_subscription_id) {
+    return syncSmartInstallmentLinkById(id);
   }
 
   // Se há pagamento dividido em 2 cartões com alguma parte PENDING, sincronizar cada parte no Mercado Pago

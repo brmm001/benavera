@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth';
 import { sql } from '@/lib/benavera-db';
+import { getCardLinkSettings } from '@/lib/card-links/service';
+import {
+  ensureSmartInstallmentSchema,
+  isAsaasSmartConfigured,
+  SMART_MAX_CYCLES_LIMIT,
+  SMART_MIN_CYCLES,
+} from '@/lib/card-links/smart-installment';
 
 export async function GET() {
   const session = await getSession();
@@ -12,12 +19,16 @@ export async function GET() {
   }
 
   try {
-    const clinicRows = await sql`
-      SELECT *
-      FROM clinics
-      WHERE id = ${session.clinicId}
-      LIMIT 1
-    `;
+    await ensureSmartInstallmentSchema();
+    const [clinicRows, cardSettings] = await Promise.all([
+      sql`
+        SELECT *
+        FROM clinics
+        WHERE id = ${session.clinicId}
+        LIMIT 1
+      `,
+      getCardLinkSettings(),
+    ]);
     const clinic = clinicRows[0];
     if (!clinic) {
       return NextResponse.json({ error: 'Clínica não encontrada.' }, { status: 404 });
@@ -51,6 +62,23 @@ export async function GET() {
         conta: String(clinic.conta || ob?.bank_account || ''),
         notifWhatsapp: clinic.notif_whatsapp !== false,
         notifEmail: clinic.notif_email !== false,
+        smartInstallmentDefaultEnabled: Boolean(clinic.smart_installment_default_enabled ?? false),
+        smartInstallmentDefaultMaxCycles: Math.max(
+          SMART_MIN_CYCLES,
+          Math.min(
+            Number(cardSettings.smart_installment_max_cycles ?? 12),
+            Number(clinic.smart_installment_default_max_cycles ?? 12)
+          )
+        ),
+      },
+      smartInstallmentGlobal: {
+        enabled: Boolean(cardSettings.smart_installment_enabled ?? true),
+        maxCycles: Number(cardSettings.smart_installment_max_cycles ?? 12),
+        monthlyFeePercent: Number(cardSettings.smart_installment_monthly_fee_percent ?? 2.99),
+        finePercent: Number(cardSettings.smart_installment_fine_percent ?? 2.0),
+        interestMonthlyPercent: Number(cardSettings.smart_installment_interest_monthly_percent ?? 1.0),
+        dunningEnabled: Boolean(cardSettings.smart_installment_dunning_enabled ?? true),
+        asaasConfigured: isAsaasSmartConfigured(),
       },
     });
   } catch (err) {
@@ -74,6 +102,7 @@ export async function PUT(request: NextRequest) {
   }
 
   try {
+    await ensureSmartInstallmentSchema();
     const body = await request.json();
     const {
       nomeFantasia,
@@ -87,11 +116,21 @@ export async function PUT(request: NextRequest) {
       conta,
       notifWhatsapp,
       notifEmail,
+      smartInstallmentDefaultEnabled,
+      smartInstallmentDefaultMaxCycles,
     } = body;
 
     if (!nomeFantasia || ! String(nomeFantasia).trim()) {
       return NextResponse.json({ error: 'Nome Fantasia é obrigatório.' }, { status: 400 });
     }
+
+    const smartMaxCyclesSafe =
+      smartInstallmentDefaultMaxCycles !== undefined
+        ? Math.max(
+            SMART_MIN_CYCLES,
+            Math.min(SMART_MAX_CYCLES_LIMIT, Math.round(Number(smartInstallmentDefaultMaxCycles || 12)))
+          )
+        : null;
 
     await sql`
       UPDATE clinics
@@ -108,6 +147,12 @@ export async function PUT(request: NextRequest) {
         conta = ${conta ? String(conta).trim() : null},
         notif_whatsapp = ${Boolean(notifWhatsapp)},
         notif_email = ${Boolean(notifEmail)},
+        smart_installment_default_enabled = COALESCE(${
+          typeof smartInstallmentDefaultEnabled === 'boolean'
+            ? smartInstallmentDefaultEnabled
+            : null
+        }, smart_installment_default_enabled),
+        smart_installment_default_max_cycles = COALESCE(${smartMaxCyclesSafe}, smart_installment_default_max_cycles),
         updated_at = NOW()
       WHERE id = ${session.clinicId}
     `;

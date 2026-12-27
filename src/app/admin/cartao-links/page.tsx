@@ -34,6 +34,7 @@ export default function AdminCartaoLinksPage() {
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [expandedAdminSmartId, setExpandedAdminSmartId] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     try {
@@ -111,28 +112,38 @@ export default function AdminCartaoLinksPage() {
     }
   }
 
-  async function handleLinkAction(id: string, action: 'sync' | 'mark_payout_paid' | 'cancel') {
-    setBusyId(`${action}:${id}`);
+  async function handleLinkAction(
+    id: string,
+    action:
+      | 'sync'
+      | 'mark_payout_paid'
+      | 'cancel'
+      | 'request_dunning'
+      | 'request_cycle_anticipation'
+      | 'mark_cycle_payout_paid',
+    extra?: Record<string, unknown>
+  ) {
+    setBusyId(`${action}:${extra?.cycleId || id}`);
     setFeedback(null);
     try {
       const res = await fetch(`/api/card-links/${id}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action, ...(extra || {}) }),
       });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) {
         setFeedback({ kind: 'err', text: d.error || 'Erro ao executar ação.' });
       } else {
-        setFeedback({
-          kind: 'ok',
-          text:
-            action === 'mark_payout_paid'
-              ? 'Repasse PIX para a clínica marcado como pago!'
-              : action === 'sync'
-                ? 'Status sincronizado com a intermediadora.'
-                : 'Link cancelado.',
-        });
+        const msgMap: Record<string, string> = {
+          mark_payout_paid: 'Repasse PIX para a clínica marcado como pago!',
+          sync: 'Status sincronizado com a intermediadora.',
+          cancel: 'Link cancelado.',
+          request_dunning: `Negativação Serasa solicitada no Asaas (${d.dunning?.id || 'enviada'}).`,
+          request_cycle_anticipation: `Antecipação da parcela solicitada no Asaas (${d.anticipation?.id || 'enviada'}).`,
+          mark_cycle_payout_paid: 'Repasse PIX da parcela marcado como concluído!',
+        };
+        setFeedback({ kind: 'ok', text: msgMap[action] || 'Ação concluída.' });
         await loadAll();
       }
     } finally {
@@ -275,7 +286,73 @@ export default function AdminCartaoLinksPage() {
                     >
                       Abrir link ↗
                     </a>
+                    {item.payment_mode === 'SMART_INSTALLMENT' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedAdminSmartId(expandedAdminSmartId === item.id ? null : item.id)
+                        }
+                        style={{ padding: '6px 12px', background: '#ede9fe', color: '#5b21b6', border: '1px solid #c4b5fd', borderRadius: '7px', fontSize: '12px', fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}
+                      >
+                        ⚡ Ciclos ({item.smart_cycles_paid || 0}/{item.smart_cycles_total || item.smart_cycles?.length || 0})
+                      </button>
+                    )}
                   </div>
+
+                  {item.payment_mode === 'SMART_INSTALLMENT' && expandedAdminSmartId === item.id && (
+                    <div style={{ marginTop: '12px', paddingTop: '12px', borderTop: '1px solid #e2e8f0', display: 'grid', gap: '6px' }}>
+                      {item.smart_contract_hash && (
+                        <div style={{ fontSize: '11.5px', color: '#475569', marginBottom: '4px' }}>
+                          <strong>Termo Confissão de Dívida:</strong> {item.smart_contract_version} · IP {item.smart_contract_ip || '—'} · SHA-256 <code>{String(item.smart_contract_hash).slice(0, 24)}…</code>
+                        </div>
+                      )}
+                      {(item.smart_cycles || []).map((cy: any) => {
+                        const isPaidCycle = ['CONFIRMED', 'RECEIVED', 'DUNNING_RECEIVED'].includes(cy.status);
+                        const isOverdueCycle = cy.status === 'OVERDUE';
+                        return (
+                          <div key={cy.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', padding: '8px 10px', borderRadius: '8px', background: '#fff', border: '1px solid #e2e8f0', fontSize: '12px' }}>
+                            <div>
+                              <strong>{cy.cycle_number}/{cy.total_cycles}</strong> · Venc. {cy.due_date} · <strong>{cy.status}</strong> · Bruto {fmtBrl(cy.amount)} · Líq. clínica {fmtBrl(cy.net_clinic_amount)}
+                              {cy.anticipation_id && <span style={{ marginLeft: '6px', color: '#4338ca' }}>· Antecip. {cy.anticipation_status}</span>}
+                              {cy.dunning_id && <span style={{ marginLeft: '6px', color: '#b91c1c' }}>· Serasa {cy.dunning_status}</span>}
+                            </div>
+                            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                              {isPaidCycle && cy.asaas_payment_id && !cy.anticipation_id && (
+                                <button
+                                  type="button"
+                                  disabled={busyId === `request_cycle_anticipation:${cy.id}`}
+                                  onClick={() => handleLinkAction(item.id, 'request_cycle_anticipation', { cycleId: cy.id })}
+                                  style={{ padding: '4px 9px', background: '#4338ca', color: '#fff', border: 'none', borderRadius: '6px', fontSize: '11px', fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}
+                                >
+                                  Antecipar ciclo (Asaas)
+                                </button>
+                              )}
+                              {isPaidCycle && cy.payout_status !== 'PAID_OUT' && (
+                                <button
+                                  type="button"
+                                  disabled={busyId === `mark_cycle_payout_paid:${cy.id}`}
+                                  onClick={() => handleLinkAction(item.id, 'mark_cycle_payout_paid', { cycleId: cy.id })}
+                                  style={{ padding: '4px 9px', background: '#059669', color: '#fff', border: 'none', borderRadius: '6px', fontSize: '11px', fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}
+                                >
+                                  ✓ Repasse PIX pago
+                                </button>
+                              )}
+                              {isOverdueCycle && !cy.dunning_id && (
+                                <button
+                                  type="button"
+                                  disabled={busyId === `request_dunning:${cy.id}`}
+                                  onClick={() => handleLinkAction(item.id, 'request_dunning', { cycleId: cy.id, dunningType: 'CREDIT_BUREAU' })}
+                                  style={{ padding: '4px 9px', background: '#dc2626', color: '#fff', border: 'none', borderRadius: '6px', fontSize: '11px', fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}
+                                >
+                                  ⚖ Negativar Serasa
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -460,7 +537,7 @@ export default function AdminCartaoLinksPage() {
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: '20px', flexWrap: 'wrap', marginBottom: '18px' }}>
+          <div style={{ display: 'flex', gap: '20px', flexWrap: 'wrap', marginBottom: '22px' }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13.5px', fontWeight: 600, color: '#0f172a', cursor: 'pointer' }}>
               <input
                 type="checkbox"
@@ -470,6 +547,113 @@ export default function AdminCartaoLinksPage() {
               />
               Repassar 100% das taxas ao pagador (clínica recebe valor total líquido sem descontos)
             </label>
+          </div>
+
+          {/* 3. Controle Global: Cartão em Parcela Inteligente (Asaas Recorrente sem limite total) */}
+          <div style={{ marginBottom: '20px', padding: '18px', borderRadius: '12px', background: '#f5f3ff', border: '1.5px solid #c4b5fd' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
+              <h2 style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: '#3b0764' }}>
+                3. Cartão em Parcela Inteligente (Asaas Recorrente sem ocupar limite total)
+              </h2>
+              <span style={{
+                fontSize: '11px',
+                fontWeight: 800,
+                padding: '3px 10px',
+                borderRadius: '99px',
+                background: availability.find(a => a.id === 'asaas')?.configured ? '#ecfdf5' : '#fffbeb',
+                color: availability.find(a => a.id === 'asaas')?.configured ? '#047857' : '#b45309',
+              }}>
+                {availability.find(a => a.id === 'asaas')?.configured ? '● Asaas Conectado' : '⚠ Defina ASAAS_API_KEY na Vercel'}
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '14px' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13.5px', fontWeight: 700, color: '#1e1b4b', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.smart_installment_enabled ?? true)}
+                  onChange={e => setSettings({ ...settings, smart_installment_enabled: e.target.checked })}
+                  style={{ width: 17, height: 17 }}
+                />
+                Permitir que clínicas habilitem Cartão em Parcela Inteligente (opcional por clínica e por link)
+              </label>
+
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', fontWeight: 600, color: '#334155', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.smart_installment_dunning_enabled ?? true)}
+                  onChange={e => setSettings({ ...settings, smart_installment_dunning_enabled: e.target.checked })}
+                  style={{ width: 16, height: 16 }}
+                />
+                Habilitar Negativação Serasa / Cobrança Extrajudicial via Asaas Dunning em parcelas vencidas
+              </label>
+
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', fontWeight: 600, color: '#334155', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.smart_installment_auto_anticipate_cycle ?? false)}
+                  onChange={e => setSettings({ ...settings, smart_installment_auto_anticipate_cycle: e.target.checked })}
+                  style={{ width: 16, height: 16 }}
+                />
+                Solicitar antecipação automática no Asaas a cada parcela mensal capturada (D+2 por ciclo)
+              </label>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '12px' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#3b0764', marginBottom: '4px' }}>
+                  Máximo de parcelas recorrentes
+                </label>
+                <input
+                  type="number"
+                  min={2}
+                  max={24}
+                  value={settings.smart_installment_max_cycles ?? 12}
+                  onChange={e => setSettings({ ...settings, smart_installment_max_cycles: Number(e.target.value) })}
+                  style={{ width: '100%', padding: '9px 11px', borderRadius: '8px', border: '1px solid #c4b5fd', background: '#fff', fontSize: '13.5px', boxSizing: 'border-box' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#3b0764', marginBottom: '4px' }}>
+                  Taxa base Asaas Recorrente (%)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={settings.smart_installment_monthly_fee_percent ?? 2.99}
+                  onChange={e => setSettings({ ...settings, smart_installment_monthly_fee_percent: Number(e.target.value) })}
+                  style={{ width: '100%', padding: '9px 11px', borderRadius: '8px', border: '1px solid #c4b5fd', background: '#fff', fontSize: '13.5px', boxSizing: 'border-box' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#3b0764', marginBottom: '4px' }}>
+                  Multa moratória atraso (%, máx. 2%)
+                </label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min={0}
+                  max={2}
+                  value={settings.smart_installment_fine_percent ?? 2.0}
+                  onChange={e => setSettings({ ...settings, smart_installment_fine_percent: Number(e.target.value) })}
+                  style={{ width: '100%', padding: '9px 11px', borderRadius: '8px', border: '1px solid #c4b5fd', background: '#fff', fontSize: '13.5px', boxSizing: 'border-box' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#3b0764', marginBottom: '4px' }}>
+                  Juros de mora (% a.m.)
+                </label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min={0}
+                  max={2}
+                  value={settings.smart_installment_interest_monthly_percent ?? 1.0}
+                  onChange={e => setSettings({ ...settings, smart_installment_interest_monthly_percent: Number(e.target.value) })}
+                  style={{ width: '100%', padding: '9px 11px', borderRadius: '8px', border: '1px solid #c4b5fd', background: '#fff', fontSize: '13.5px', boxSizing: 'border-box' }}
+                />
+              </div>
+            </div>
           </div>
 
           {simExample && (
